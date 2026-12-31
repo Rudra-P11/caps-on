@@ -83,15 +83,6 @@ class OverlayService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         promoteToForeground(OverlayRepository.state.value)
 
-        if (!Settings.canDrawOverlays(this)) {
-            OverlayRepository.setServiceRunning(
-                running = false,
-                error = "Display over other apps permission is required."
-            )
-            stopSelf()
-            return START_NOT_STICKY
-        }
-
         when (intent?.action) {
             ACTION_STOP -> {
                 OverlayRepository.setServiceRunning(false)
@@ -231,7 +222,6 @@ class OverlayService : Service() {
         captureState: CaptureState,
         forceReposition: Boolean = false
     ) {
-        if (!Settings.canDrawOverlays(this)) return
         val metrics = usableScreenMetrics()
 
         syncSubtitleWindow(overlayState, captureState, metrics, forceReposition)
@@ -361,13 +351,22 @@ class OverlayService : Service() {
         if (view.parent == null) {
             runCatching { windowManager.addView(view, params) }
                 .onFailure { err ->
-                    DiagnosticLogRepository.log("Overlay", "Failed to add subtitle window: ${err.message}", isError = true)
-                    OverlayRepository.setServiceRunning(false, error = err.message)
-                    stopSelf()
+                    handleOverlayWindowBlocked(err)
                 }
         } else {
             runCatching { windowManager.updateViewLayout(view, params) }
         }
+    }
+
+    private fun handleOverlayWindowBlocked(err: Throwable) {
+        val message = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            "Floating overlay is restricted by Android. Open App Info → ⋮ → Allow restricted settings, or read live captions inside CapsOn."
+        } else {
+            "Enable Display over other apps to float subtitles over other apps, or view live captions inside CapsOn."
+        }
+        DiagnosticLogRepository.log("Overlay", "Overlay addView blocked (${err.javaClass.simpleName}): ${err.message}", isError = true)
+        OverlayRepository.setServiceRunning(false, error = message)
+        stopSelf()
     }
 
     private fun syncBubbleWindow(
@@ -448,6 +447,9 @@ class OverlayService : Service() {
 
         if (view.parent == null) {
             runCatching { windowManager.addView(view, params) }
+                .onFailure { err ->
+                    handleOverlayWindowBlocked(err)
+                }
         } else {
             runCatching { windowManager.updateViewLayout(view, params) }
         }
@@ -571,6 +573,9 @@ class OverlayService : Service() {
 
         if (view.parent == null) {
             runCatching { windowManager.addView(view, params) }
+                .onFailure { err ->
+                    handleOverlayWindowBlocked(err)
+                }
         } else {
             runCatching { windowManager.updateViewLayout(view, params) }
         }

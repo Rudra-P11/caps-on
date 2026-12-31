@@ -14,8 +14,9 @@ CapsOn targets **Android 11 (API 30)** through **Android 15 (API 35)** on `arm64
   - **Stop** fully releases `MediaProjection` and tears down the foreground service.
 - **Revocation**: If the user revokes projection from System Quick Settings or system policies stop it, `MediaProjection.Callback.onStop()` terminates capture cleanly.
 
-## 3. Floating Overlay & Touch Security (Android 12+)
-- **Untrusted Touch Occlusion**: Android 12 (API 31) introduced strict touch-pass-through protections against obscured windows. Keeping the subtitle overlay **locked by default** with `FLAG_NOT_TOUCHABLE` ensures video controls remain responsive underneath, while an explicit **Reposition Mode** temporarily unlocks dragging.
+## 3. Floating Overlay & Touch Security (Android 12–15+)
+- **Android 13–15 Sideloaded Restricted Settings**: When an APK is installed directly outside an app store (sideloaded), Android 13+ restricts sensitive permissions such as **Display over other apps** (`SYSTEM_ALERT_WINDOW`) until enabled via **App Info → top-right ⋮ menu → Allow restricted settings** (Play Store distributions do not encounter this restriction). CapsOn never blocks live captioning behind overlay permission—users can capture and read live captions directly inside the Home **Live Subtitle Reader** / **Theater Mode** even if floating overlay is restricted, and `OverlayService` validates window attachment gracefully rather than hard-failing on stale `Settings.canDrawOverlays()` reads.
+- **Untrusted Touch Occlusion (Android 12+)**: Android 12 (API 31) introduced strict touch-pass-through protections against obscured windows. Keeping the subtitle overlay **locked by default** with `FLAG_NOT_TOUCHABLE` ensures video controls remain responsive underneath, while an explicit **Reposition Mode** temporarily unlocks dragging.
 
 ## 4. OEM Background Policies (Samsung One UI, etc.)
 - Samsung One UI ("Sleeping apps" / "Deep sleeping apps") and similar OEM battery managers may restrict long-running background overlays or foreground services. CapsOn surfaces battery optimization status and links to system settings without requiring intrusive background hacks.

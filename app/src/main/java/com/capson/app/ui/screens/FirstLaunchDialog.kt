@@ -33,7 +33,7 @@ fun FirstLaunchLanguageDialog(
     onConfirmSelection: (Set<String>) -> Unit,
     onSkipWithAutoDetect: () -> Unit
 ) {
-    val starterPacks = remember { MilestoneRegistry.allPacks.filter { it.isSuggestedStarter } }
+    val popularPacks = remember { MilestoneRegistry.allPacks.filter { it.isSuggestedStarter } }
     var selected by remember(initialSelectedPacks) {
         mutableStateOf(
             if (initialSelectedPacks.isEmpty()) setOf("en-es-it-pt.tzf.gz") else initialSelectedPacks
@@ -44,7 +44,7 @@ fun FirstLaunchLanguageDialog(
         onDismissRequest = onSkipWithAutoDetect,
         title = {
             Text(
-                text = "Default Language (Optional)",
+                text = "Welcome to CapsOn",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold
             )
@@ -52,8 +52,7 @@ fun FirstLaunchLanguageDialog(
         text = {
             Column {
                 Text(
-                    text = "English is set as the default language (TinyASR bundles English inside a single 30.7 MiB pack). " +
-                        "Bookmark any packs you want ready on the Models screen, or skip and download on demand anytime.",
+                    text = "Bookmark any offline speech packs you'd like ready on the Languages tab. English is selected as your default, and automatic detection supports 75 languages anytime.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -64,10 +63,10 @@ fun FirstLaunchLanguageDialog(
                         .heightIn(max = 260.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    items(starterPacks, key = { it.fileName }) { pack ->
+                    items(popularPacks, key = { it.fileName }) { pack ->
                         val checked = selected.contains(pack.fileName)
                         val title = if (pack.fileName == "en-es-it-pt.tzf.gz") {
-                            "English (Default • shared es/it/pt)"
+                            "English (Default • also includes es, it, pt)"
                         } else {
                             pack.languagesLabel
                         }
@@ -101,7 +100,7 @@ fun FirstLaunchLanguageDialog(
                                     fontWeight = FontWeight.Medium
                                 )
                                 Text(
-                                    text = "${pack.fileName} • ${pack.sizeMiB} MiB",
+                                    text = "${pack.sizeMiB} MiB offline download",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

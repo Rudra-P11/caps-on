@@ -294,10 +294,10 @@ class QuickControlPanelView(
         addView(previewButton)
         addView(captionsButton)
         addView(repositionButton)
-        addView(createMenuItem("Caption Settings", onOpenCaptionSettings))
+        addView(createMenuItem("Subtitle Style", onOpenCaptionSettings))
         addView(createMenuItem("Hide Floating Button", onHideBubble))
-        addView(createMenuItem("Open CapsOn Home", onOpenApp))
-        addView(createMenuItem("Stop Overlay", onStopOverlay, accentColor = Color.parseColor("#FCA5A5")))
+        addView(createMenuItem("Open CapsOn", onOpenApp))
+        addView(createMenuItem("Close Overlay", onStopOverlay, accentColor = Color.parseColor("#FCA5A5")))
     }
 
     private fun createMenuItem(

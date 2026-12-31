@@ -5,6 +5,9 @@ import android.os.Process
 import com.capson.app.diagnostics.DiagnosticLogRepository
 import com.capson.app.history.TranscriptRepository
 import com.capson.app.models.CoreModelAssets
+import com.capson.app.models.MilestoneRegistry
+import com.capson.app.models.ModelDownloadManager
+import com.capson.app.nativebridge.AsrModelsLoadResult
 import com.capson.app.nativebridge.AsrStreamEvent
 import com.capson.app.nativebridge.AsrWord
 import com.capson.app.nativebridge.TinyAsrNative
@@ -12,6 +15,125 @@ import java.io.File
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
+
+/**
+ * Pre-loads the target TinyASR model in the background while the user responds to Android's
+ * MediaProjection consent prompt, cutting startup caption latency down near 0 ms after confirmation.
+ */
+object PrewarmedModelsCache {
+    private data class CachedHandle(
+        val packPath: String,
+        val threads: Int,
+        val paraEnabled: Boolean,
+        val handle: Long
+    )
+
+    private val lock = Any()
+    private var cached: CachedHandle? = null
+
+    @Volatile
+    private var loading = false
+
+    fun prewarmIfNeeded(context: Context) {
+        val appCtx = context.applicationContext
+        AsrPreferencesRepository.ensureLoaded(appCtx)
+        ModelDownloadManager.ensureInitialized(appCtx)
+        val modelState = ModelDownloadManager.state.value
+        val targetLang = if (modelState.autoLanguageDetect) "en" else modelState.manualLanguageCode
+        val resolved = MilestoneRegistry.resolvePackForLanguage(targetLang, modelState.installedFileNames)
+            ?.takeIf { it.isAlreadyInstalled } ?: return
+        val tzfFile = modelState.installedPacks[resolved.pack.fileName]?.localTzfFile ?: return
+        val prefs = AsrPreferencesRepository.settings.value
+
+        synchronized(lock) {
+            if (loading) return
+            val existing = cached
+            if (existing != null &&
+                existing.packPath == tzfFile.absolutePath &&
+                existing.threads == prefs.cpuThreads &&
+                existing.paraEnabled == prefs.useParagraphFormatting
+            ) {
+                return
+            }
+            loading = true
+        }
+
+        thread(start = true, name = "CapsOn-Prewarm") {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY)
+            try {
+                val corePaths = CoreModelAssets.ensureExtracted(appCtx)
+                val paraPath = if (prefs.useParagraphFormatting) corePaths.paraFile.absolutePath else ""
+                val loadRes = TinyAsrNative.loadAsrModels(
+                    tzfPath = tzfFile.absolutePath,
+                    vadPath = corePaths.vadFile.absolutePath,
+                    paraPath = paraPath,
+                    threads = prefs.cpuThreads
+                )
+                if (loadRes.ok && loadRes.handle != 0L) {
+                    val staleHandle: Long?
+                    synchronized(lock) {
+                        staleHandle = cached?.handle
+                        cached = CachedHandle(
+                            packPath = tzfFile.absolutePath,
+                            threads = prefs.cpuThreads,
+                            paraEnabled = prefs.useParagraphFormatting,
+                            handle = loadRes.handle
+                        )
+                    }
+                    if (staleHandle != null && staleHandle != 0L) {
+                        TinyAsrNative.destroyAsrModels(staleHandle)
+                    }
+                    DiagnosticLogRepository.log("ASR", "Pre-warmed ${tzfFile.name} (${loadRes.elapsedMs} ms)")
+                }
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    fun takeOrLoad(
+        context: Context,
+        tzfPath: String,
+        vadPath: String,
+        paraPath: String,
+        threads: Int
+    ): AsrModelsLoadResult {
+        val paraEnabled = paraPath.isNotBlank()
+        synchronized(lock) {
+            val hit = cached
+            if (hit != null &&
+                hit.packPath == tzfPath &&
+                hit.threads == threads &&
+                hit.paraEnabled == paraEnabled
+            ) {
+                cached = null
+                return AsrModelsLoadResult(
+                    ok = true,
+                    handle = hit.handle,
+                    paraLoaded = paraEnabled,
+                    elapsedMs = 0L
+                )
+            }
+        }
+        return TinyAsrNative.loadAsrModels(
+            tzfPath = tzfPath,
+            vadPath = vadPath,
+            paraPath = paraPath,
+            threads = threads
+        )
+    }
+
+    fun clear() {
+        val toFree: Long?
+        synchronized(lock) {
+            toFree = cached?.handle
+            cached = null
+        }
+        if (toFree != null && toFree != 0L) {
+            TinyAsrNative.destroyAsrModels(toFree)
+        }
+    }
+}
 
 /**
  * Dedicated background streaming ASR worker.
@@ -169,11 +291,13 @@ class AsrStreamEngine(private val context: Context) {
                     while (liveAudioQueue.size > MAX_LIVE_QUEUE_CHUNKS) {
                         liveAudioQueue.poll()
                     }
-                    val audio = liveAudioQueue.poll(35L, TimeUnit.MILLISECONDS)
+                    val audio = liveAudioQueue.poll(30L, TimeUnit.MILLISECONDS)
                     if (audio != null) {
-                        val drained = ArrayList<FloatArray>(16)
+                        // Drain smaller steps when caught up so words update smoothly without 3-4 word bursts.
+                        val maxDrain = if (liveAudioQueue.size > 10) 12 else 2
+                        val drained = ArrayList<FloatArray>(maxDrain + 1)
                         drained.add(audio)
-                        liveAudioQueue.drainTo(drained, 15)
+                        liveAudioQueue.drainTo(drained, maxDrain)
                         for (chunk in drained) {
                             for (s in chunk) {
                                 pcmChunkAccumulator.add(s)
@@ -245,7 +369,8 @@ class AsrStreamEngine(private val context: Context) {
 
             val corePaths = CoreModelAssets.ensureExtracted(context)
             val paraPath = if (prefs.useParagraphFormatting) corePaths.paraFile.absolutePath else ""
-            val loadRes = TinyAsrNative.loadAsrModels(
+            val loadRes = PrewarmedModelsCache.takeOrLoad(
+                context = context,
                 tzfPath = spec.tzfFile.absolutePath,
                 vadPath = corePaths.vadFile.absolutePath,
                 paraPath = paraPath,
@@ -531,6 +656,6 @@ class AsrStreamEngine(private val context: Context) {
         private const val BACKFILL_STEP_SAMPLES = 6_400 // 400 ms per slice during startup catch-up
         private const val MAX_BACKFILL_SAMPLES = 96_000 // up to 6s catch-up on late model download
         private const val INITIAL_LOAD_ONLY_SKIP_SAMPLES = 24_000 // 1.5s threshold separating normal load from download delay
-        private const val MAX_LIVE_QUEUE_CHUNKS = 80 // ~1.6s ceiling so captions never drift behind video
+        private const val MAX_LIVE_QUEUE_CHUNKS = 60 // ~1.2s ceiling so captions never drift behind video
     }
 }

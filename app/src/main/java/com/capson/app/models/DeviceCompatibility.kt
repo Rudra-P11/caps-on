@@ -28,8 +28,9 @@ data class DeviceCompatibilitySnapshot(
     val canStartOverlay: Boolean
         get() = hasOverlayPermission
 
+    // Overlay is recommended for floating over apps, but never mandatory for in-app live captions.
     val areCorePermissionsGranted: Boolean
-        get() = hasOverlayPermission && hasRecordAudioPermission && hasNotificationPermission
+        get() = hasRecordAudioPermission && hasNotificationPermission
 }
 
 object DeviceCompatibility {

@@ -32,6 +32,7 @@ class MediaProjectionConsentActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null && !launchedPrompt) {
             launchedPrompt = true
+            PrewarmedModelsCache.prewarmIfNeeded(this)
             CaptureRepository.setRequestingConsent()
             val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             projectionLauncher.launch(manager.createScreenCaptureIntent())

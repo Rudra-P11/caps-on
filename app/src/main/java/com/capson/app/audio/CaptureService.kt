@@ -450,7 +450,7 @@ class CaptureService : Service() {
                 )
                 if (minBytes <= 0) continue
 
-                val bufferBytes = (minBytes * 2).coerceAtLeast(rate / 10 * count * 2)
+                val bufferBytes = (minBytes * 2).coerceAtLeast((rate / 25) * count * 2)
                 val format = AudioFormat.Builder()
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .setSampleRate(rate)

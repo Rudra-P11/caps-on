@@ -1,10 +1,16 @@
 package com.capson.app.ui.screens
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.os.Build
+import android.view.View
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -13,34 +19,43 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -53,55 +68,49 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.capson.app.BuildConfig
-import com.capson.app.audio.CaptureRepository
 import com.capson.app.audio.CaptionWordFormatter
+import com.capson.app.audio.CaptureRepository
 import com.capson.app.audio.CaptureService
 import com.capson.app.audio.CaptureSourceMode
-import com.capson.app.audio.CaptureState
 import com.capson.app.audio.CaptureStatus
 import com.capson.app.audio.LanguagePhase
-import com.capson.app.models.CoreModelAssets
+import com.capson.app.audio.LiveCaptionState
 import com.capson.app.models.DeviceCompatibility
 import com.capson.app.models.DeviceCompatibilitySnapshot
+import com.capson.app.models.DownloadStage
 import com.capson.app.models.MilestoneRegistry
 import com.capson.app.models.ModelDownloadManager
 import com.capson.app.models.ModelManagerState
-import com.capson.app.nativebridge.CoreAssetSelfTestResult
-import com.capson.app.nativebridge.EngineInfo
-import com.capson.app.nativebridge.TinyAsrNative
 import com.capson.app.overlay.OverlayRepository
 import com.capson.app.overlay.OverlayService
 import com.capson.app.overlay.OverlayState
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.util.Locale
+import kotlinx.coroutines.delay
 
 @Composable
 fun HomeScreen(
-    preferredPacks: Set<String>,
-    onOpenLanguagePrompt: () -> Unit,
+    onOpenStyle: () -> Unit,
     onOpenPermissionPopup: () -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
         OverlayRepository.ensureLoaded(context)
@@ -114,12 +123,9 @@ fun HomeScreen(
     val modelState by ModelDownloadManager.state.collectAsStateWithLifecycle()
 
     var showLanguageSelector by remember { mutableStateOf(false) }
+    var showTheaterReader by remember { mutableStateOf(false) }
     var deviceSnapshot by remember { mutableStateOf(DeviceCompatibility.inspect(context)) }
-    val engineInfoResult = remember { TinyAsrNative.getEngineInfo() }
-    var isTestingEngine by remember { mutableStateOf(false) }
-    var selfTestResult by remember { mutableStateOf<CoreAssetSelfTestResult?>(null) }
-    var selfTestError by remember { mutableStateOf<String?>(null) }
-    var extractedFreshly by remember { mutableStateOf<Boolean?>(null) }
+    var resumeTick by remember { mutableStateOf(0) }
 
     val recordAudioLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -138,10 +144,18 @@ fun HomeScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 deviceSnapshot = DeviceCompatibility.inspect(context)
                 ModelDownloadManager.refreshInstalledState(context)
+                resumeTick++
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(resumeTick) {
+        if (resumeTick > 0) {
+            delay(450L)
+            deviceSnapshot = DeviceCompatibility.inspect(context)
+        }
     }
 
     if (showLanguageSelector) {
@@ -162,33 +176,16 @@ fun HomeScreen(
         )
     }
 
-    fun runSelfTest() {
-        if (isTestingEngine) return
-        isTestingEngine = true
-        selfTestError = null
-        scope.launch {
-            val outcome = withContext(Dispatchers.IO) {
-                runCatching {
-                    val paths = CoreModelAssets.ensureExtracted(context)
-                    val result = TinyAsrNative.verifyCoreAssets(
-                        vadPath = paths.vadFile.absolutePath,
-                        lidPath = paths.lidFile.absolutePath,
-                        paraPath = paths.paraFile.absolutePath
-                    )
-                    Pair(paths.extractedFreshly, result)
-                }
-            }
-            outcome.onSuccess { (fresh, res) ->
-                extractedFreshly = fresh
-                selfTestResult = res
-                if (!res.ok) {
-                    selfTestError = res.errorMessage ?: "Native verification failed"
-                }
-            }.onFailure { err ->
-                selfTestError = err.message ?: err.javaClass.simpleName
-            }
-            isTestingEngine = false
-        }
+    if (showTheaterReader) {
+        TheaterReaderDialog(
+            captureState = captureState,
+            onCopy = { text -> copyText(context, text) },
+            onSaveSnapshot = {
+                CaptureRepository.requestSaveCurrentTranscript()
+                Toast.makeText(context, "Saved transcript to History", Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { showTheaterReader = false }
+        )
     }
 
     LazyColumn(
@@ -198,57 +195,70 @@ fun HomeScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Spacer(modifier = Modifier.height(4.dp))
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer
-                )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "CapsOn",
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                        Surface(
-                            shape = MaterialTheme.shapes.small,
-                            color = MaterialTheme.colorScheme.primary
-                        ) {
-                            Text(
-                                text = "Milestone ${BuildConfig.MILESTONE_NUMBER} • v${BuildConfig.VERSION_NAME}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(6.dp))
+                Column {
                     Text(
-                        text = "Offline on-device live captions powered by TinyASR & TinyLID. " +
-                            "Provides real-time audio capture, automatic language detection, customizable floating subtitles, " +
-                            "local transcript history, and timestamped .srt export.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                        text = "CapsOn",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Private on-device live subtitles",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                val pillColor = when (captureState.status) {
+                    CaptureStatus.CAPTURING -> MaterialTheme.colorScheme.secondaryContainer
+                    CaptureStatus.PAUSED -> MaterialTheme.colorScheme.tertiaryContainer
+                    CaptureStatus.BLOCKED_OR_SILENT -> MaterialTheme.colorScheme.errorContainer
+                    else -> MaterialTheme.colorScheme.primaryContainer
+                }
+                val pillTextColor = when (captureState.status) {
+                    CaptureStatus.CAPTURING -> MaterialTheme.colorScheme.onSecondaryContainer
+                    CaptureStatus.PAUSED -> MaterialTheme.colorScheme.onTertiaryContainer
+                    CaptureStatus.BLOCKED_OR_SILENT -> MaterialTheme.colorScheme.onErrorContainer
+                    else -> MaterialTheme.colorScheme.onPrimaryContainer
+                }
+                val pillLabel = when (captureState.status) {
+                    CaptureStatus.CAPTURING -> "Live"
+                    CaptureStatus.PAUSED -> "Paused"
+                    CaptureStatus.BLOCKED_OR_SILENT -> "Silent"
+                    CaptureStatus.REQUESTING_CONSENT -> "Consent"
+                    else -> "100% Offline"
+                }
+                Surface(shape = MaterialTheme.shapes.small, color = pillColor) {
+                    Text(
+                        text = pillLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = pillTextColor,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
                 }
             }
         }
 
         item {
-            AudioCaptureCard(
+            LiveCaptionsControlCard(
                 captureState = captureState,
                 modelState = modelState,
                 deviceSnapshot = deviceSnapshot,
                 onRequestAudioPermission = {
                     recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 },
-                onStartCapture = { CaptureService.startRequestedMode(context) },
+                onStartLiveCaptions = {
+                    if (!overlayState.isOverlayServiceRunning && deviceSnapshot.hasOverlayPermission) {
+                        OverlayService.start(context)
+                    }
+                    CaptureService.startRequestedMode(context)
+                },
                 onPauseCapture = { CaptureService.pause(context) },
                 onResumeCapture = { CaptureService.resume(context) },
                 onStopCapture = { CaptureService.stop(context) },
@@ -258,118 +268,62 @@ fun HomeScreen(
         }
 
         item {
-            OverlayControlCard(
-                overlayState = overlayState,
-                deviceSnapshot = deviceSnapshot,
-                onGrantOverlay = { DeviceCompatibility.openOverlaySettings(context) },
-                onStartOverlay = { OverlayService.start(context) },
-                onStopOverlay = { OverlayService.stop(context) },
-                onToggleCaptions = { OverlayRepository.toggleCaptionVisible() },
-                onToggleReposition = { OverlayRepository.toggleRepositionMode() },
-                onTogglePreviewText = {
-                    OverlayRepository.setPreviewTextVisible(
-                        context,
-                        !overlayState.isPreviewTextVisible
-                    )
-                },
-                onToggleBubbleVisible = {
-                    OverlayRepository.setBubbleVisible(!overlayState.isBubbleVisible)
-                },
-                onResetPositions = { OverlayRepository.resetPositions(context) }
+            InAppSubtitleTheaterCard(
+                captureState = captureState,
+                onOpenTheaterMode = { showTheaterReader = true },
+                onCopyCaption = { text -> copyText(context, text) },
+                onSaveSnapshot = {
+                    CaptureRepository.requestSaveCurrentTranscript()
+                    Toast.makeText(context, "Saved transcript to History", Toast.LENGTH_SHORT).show()
+                }
             )
         }
 
         item {
-            PermissionsOnboardingCard(
+            FloatingOverlayControlCard(
+                overlayState = overlayState,
                 deviceSnapshot = deviceSnapshot,
-                preferredPacksCount = preferredPacks.size,
-                onOpenPermissionPopup = onOpenPermissionPopup,
-                onRequestOverlay = { DeviceCompatibility.openOverlaySettings(context) },
-                onRequestRecordAudio = {
-                    recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                onStartOverlay = { OverlayService.start(context) },
+                onStopOverlay = { OverlayService.stop(context) },
+                onToggleCaptions = { OverlayRepository.toggleCaptionVisible() },
+                onToggleReposition = { OverlayRepository.toggleRepositionMode() },
+                onToggleBubbleVisible = {
+                    OverlayRepository.setBubbleVisible(!overlayState.isBubbleVisible)
                 },
+                onResetPositions = { OverlayRepository.resetPositions(context) },
+                onOpenOverlaySettings = { DeviceCompatibility.openOverlaySettings(context) },
+                onOpenAppInfo = { DeviceCompatibility.openAppDetailsSettings(context) },
+                onOpenStyle = onOpenStyle
+            )
+        }
+
+        item {
+            CompactSetupCard(
+                snapshot = deviceSnapshot,
+                onOpenSetupWizard = onOpenPermissionPopup,
+                onRequestAudio = { recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO) },
                 onRequestNotifications = {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                     }
                 },
                 onRequestBatteryPopup = { DeviceCompatibility.requestIgnoreBatteryOptimizations(context) },
-                onOpenAppBatteryDetails = { DeviceCompatibility.openAppDetailsSettings(context) },
-                onOpenLanguagePrompt = onOpenLanguagePrompt
+                onOpenBatteryDetails = { DeviceCompatibility.openAppDetailsSettings(context) }
             )
-        }
-
-        item {
-            NativeEngineCard(
-                engineInfoResult = engineInfoResult,
-                isTesting = isTestingEngine,
-                extractedFreshly = extractedFreshly,
-                selfTestResult = selfTestResult,
-                selfTestError = selfTestError,
-                onRunSelfTest = ::runSelfTest
-            )
-        }
-
-        item {
-            Text(
-                text = "Implementation Roadmap",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(top = 4.dp)
-            )
-        }
-
-        items(MilestoneRegistry.milestones, key = { it.number }) { item ->
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surface
-                )
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Icon(
-                        imageVector = if (item.isComplete) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
-                        contentDescription = null,
-                        tint = if (item.isComplete) {
-                            MaterialTheme.colorScheme.secondary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "M${item.number}: ${item.title}",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = item.summary,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
         }
 
         item { Spacer(modifier = Modifier.height(16.dp)) }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AudioCaptureCard(
+private fun LiveCaptionsControlCard(
     captureState: CaptureState,
     modelState: ModelManagerState,
     deviceSnapshot: DeviceCompatibilitySnapshot,
     onRequestAudioPermission: () -> Unit,
-    onStartCapture: () -> Unit,
+    onStartLiveCaptions: () -> Unit,
     onPauseCapture: () -> Unit,
     onResumeCapture: () -> Unit,
     onStopCapture: () -> Unit,
@@ -377,6 +331,13 @@ private fun AudioCaptureCard(
     onRedetectLanguage: () -> Unit
 ) {
     val langState = captureState.languageState
+    val languageSummary = when {
+        captureState.isRunning && langState.languageCode != null ->
+            MilestoneRegistry.displayNameForLanguage(langState.languageCode)
+        modelState.autoLanguageDetect -> "Auto-detect"
+        else -> MilestoneRegistry.displayNameForLanguage(modelState.manualLanguageCode)
+    }
+
     Card(
         colors = CardDefaults.cardColors(
             containerColor = if (captureState.isBlockedOrDrmSuspected) {
@@ -387,73 +348,75 @@ private fun AudioCaptureCard(
         )
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Rounded.GraphicEq,
-                    contentDescription = null,
-                    tint = if (captureState.isBlockedOrDrmSuspected) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.primary
-                    }
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "Audio Capture & Language ID",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = captureState.statusMessage,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (captureState.isBlockedOrDrmSuspected) {
-                    MaterialTheme.colorScheme.onErrorContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedButton(onClick = onOpenLanguageSelector) {
+                    Icon(
+                        imageVector = Icons.Rounded.Translate,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(languageSummary)
                 }
-            )
 
-            Spacer(modifier = Modifier.height(8.dp))
-            StatusRow(
-                label = "Language Mode",
-                value = if (modelState.autoLanguageDetect) {
-                    "Auto-detect (TinyLID)"
-                } else {
-                    "Manual: ${MilestoneRegistry.displayNameForLanguage(modelState.manualLanguageCode)}"
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceVariant
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = if (captureState.settings.microphoneFallbackEnabled) {
+                                Icons.Rounded.Mic
+                            } else {
+                                Icons.Rounded.GraphicEq
+                            },
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = if (captureState.settings.microphoneFallbackEnabled) {
+                                "Speaker Mic"
+                            } else {
+                                "App Audio"
+                            },
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
                 }
-            )
-            StatusRow(
-                label = "Installed Packs",
-                value = "${modelState.installedPacks.size} downloaded (${formatMb(modelState.installedPacksBytes)})"
-            )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
 
             val activeDownload = modelState.downloads.values.firstOrNull {
-                it.stage == com.capson.app.models.DownloadStage.DOWNLOADING ||
-                    it.stage == com.capson.app.models.DownloadStage.QUEUED ||
-                    it.stage == com.capson.app.models.DownloadStage.DECOMPRESSING ||
-                    it.stage == com.capson.app.models.DownloadStage.VERIFYING
+                it.stage == DownloadStage.DOWNLOADING ||
+                    it.stage == DownloadStage.QUEUED ||
+                    it.stage == DownloadStage.DECOMPRESSING ||
+                    it.stage == DownloadStage.VERIFYING
             }
-            if (activeDownload != null && !captureState.isRunning) {
-                Spacer(modifier = Modifier.height(6.dp))
+
+            if (activeDownload != null) {
                 Text(
                     text = when (activeDownload.stage) {
-                        com.capson.app.models.DownloadStage.QUEUED ->
-                            "Preparing ${activeDownload.packFileName}..."
-                        com.capson.app.models.DownloadStage.DOWNLOADING ->
-                            "Downloading ${activeDownload.packFileName}: ${(activeDownload.progressFraction * 100).toInt()}%"
-                        com.capson.app.models.DownloadStage.DECOMPRESSING ->
-                            "Unpacking ${activeDownload.packFileName}..."
-                        com.capson.app.models.DownloadStage.VERIFYING ->
-                            "Verifying ${activeDownload.packFileName}..."
-                        else -> activeDownload.packFileName
+                        DownloadStage.QUEUED -> "Preparing language pack..."
+                        DownloadStage.DOWNLOADING ->
+                            "Downloading language pack: ${(activeDownload.progressFraction * 100).toInt()}%"
+                        DownloadStage.DECOMPRESSING -> "Installing language pack..."
+                        DownloadStage.VERIFYING -> "Finalizing model..."
+                        else -> ""
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary
                 )
                 Spacer(modifier = Modifier.height(4.dp))
-                if (activeDownload.stage == com.capson.app.models.DownloadStage.DOWNLOADING) {
+                if (activeDownload.stage == DownloadStage.DOWNLOADING) {
                     LinearProgressIndicator(
                         progress = { activeDownload.progressFraction.coerceIn(0f, 1f) },
                         modifier = Modifier.fillMaxWidth()
@@ -461,153 +424,42 @@ private fun AudioCaptureCard(
                 } else {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
+                Spacer(modifier = Modifier.height(8.dp))
             }
 
             if (captureState.isRunning) {
-                Spacer(modifier = Modifier.height(6.dp))
-                val sourceLabel = if (captureState.activeSourceMode == CaptureSourceMode.MICROPHONE_FALLBACK) {
-                    "Microphone fallback"
-                } else {
-                    "Internal playback (MediaProjection)"
-                }
-                StatusRow("Source", sourceLabel)
-                StatusRow(
-                    "Stream Format",
-                    "${captureState.inputSampleRateHz} Hz (${captureState.inputChannels} ch) → 16000 Hz mono f32"
-                )
-                StatusRow(
-                    "15s Ring Buffer",
-                    String.format(Locale.US, "%.1f / 15.0 s cached in RAM", captureState.bufferedSeconds)
-                )
-
-                StatusRow(
-                    label = "Detected Language",
-                    value = langState.statusDetail,
-                    isPositive = when (langState.phase) {
-                        LanguagePhase.MODEL_READY -> true
-                        LanguagePhase.MODEL_MISSING -> false
-                        else -> null
-                    }
-                )
-
-                if (langState.topCandidates.isNotEmpty()) {
-                    val topStr = langState.topCandidates.joinToString(" • ") {
-                        "${MilestoneRegistry.displayNameForLanguage(it.lang)} ${(it.probability * 100).toInt()}%"
-                    }
-                    StatusRow("TinyLID Top Match", topStr)
-                }
-
-                if (langState.phase == LanguagePhase.DOWNLOADING_MODEL) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    LinearProgressIndicator(
-                        progress = { langState.downloadProgress.coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-
-                val cap = captureState.captionState
-                if (cap.isEngineLoadingModel || cap.isBackfillingBuffer || cap.hasAnyCaptionText || cap.asrError != null) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Text(
-                                text = when {
-                                    cap.isEngineLoadingModel -> "Loading TinyASR model..."
-                                    cap.isBackfillingBuffer -> "Transcribing buffered audio..."
-                                    cap.activeAsrLanguage != null -> {
-                                        val rtfNote = if (cap.lastPushRtf > 0f) {
-                                            String.format(Locale.US, " • %.2fx RT", cap.lastPushRtf)
-                                        } else {
-                                            ""
-                                        }
-                                        "Live Captions (${MilestoneRegistry.displayNameForLanguage(cap.activeAsrLanguage)}$rtfNote • ${cap.partialEventCount} live / ${cap.commitEventCount} final)"
-                                    }
-                                    else -> "Live Captions"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            if (cap.hasAnyCaptionText) {
-                                val provisional = listOf(cap.partialOpenText, cap.partialTailText)
-                                    .filter { it.isNotEmpty() }
-                                    .joinToString(" ")
-                                val committedBudget = (135 - provisional.length - 1).coerceAtLeast(24)
-                                val trimmedCommitted = if (cap.committedTailText.isNotEmpty()) {
-                                    CaptionWordFormatter.tailWindow(cap.committedTailText, maxChars = committedBudget)
-                                } else {
-                                    ""
-                                }
-                                Text(
-                                    text = buildAnnotatedString {
-                                        if (trimmedCommitted.isNotEmpty()) {
-                                            append(trimmedCommitted)
-                                        }
-                                        if (provisional.isNotEmpty()) {
-                                            if (trimmedCommitted.isNotEmpty()) append(" ")
-                                            withStyle(
-                                                SpanStyle(
-                                                    fontStyle = FontStyle.Italic,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            ) {
-                                                append(provisional)
-                                            }
-                                        }
-                                    },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    maxLines = 3
-                                )
-                            } else if (cap.asrError != null) {
-                                Text(
-                                    text = cap.asrError,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Audio Level (RMS)",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = when {
+                        captureState.isBlockedOrDrmSuspected ->
+                            "Active app restricts internal audio (DRM). Try Speaker Mic mode in Settings."
+                        langState.phase == LanguagePhase.DOWNLOADING_MODEL -> langState.statusDetail
+                        langState.phase == LanguagePhase.MODEL_MISSING -> langState.statusDetail
+                        captureState.vadSpeechProb >= 0.45f -> "Hearing speech — captioning live"
+                        captureState.isReceivingNonSilentAudio -> "Audio active — waiting for speech"
+                        else -> "Listening for app audio..."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (captureState.isBlockedOrDrmSuspected) {
+                        MaterialTheme.colorScheme.onErrorContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
                 )
-                LinearProgressIndicator(
-                    progress = { (captureState.rmsLevel * 4f).coerceIn(0f, 1f) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp)
-                )
-
-                Text(
-                    text = "Silero VAD Speech Probability: ${(captureState.vadSpeechProb * 100).toInt()}%",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Spacer(modifier = Modifier.height(6.dp))
                 LinearProgressIndicator(
                     progress = { captureState.vadSpeechProb.coerceIn(0f, 1f) },
                     color = MaterialTheme.colorScheme.secondary,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp)
+                    modifier = Modifier.fillMaxWidth()
                 )
-            }
-
-            if (captureState.isBlockedOrDrmSuspected) {
-                Spacer(modifier = Modifier.height(6.dp))
+            } else {
                 Text(
-                    text = "The active player appears to restrict internal capture or use DRM (Android is returning silent PCM). " +
-                        "You can optionally enable Microphone Fallback in Settings if audio is playing aloud over speakers.",
+                    text = if (modelState.installedPacks.isEmpty()) {
+                        "Tap Start Live Captions on any video—CapsOn downloads your language automatically, or pick one above."
+                    } else {
+                        "Tap Start Live Captions, then play any video, movie, stream, or podcast."
+                    },
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
@@ -620,34 +472,48 @@ private fun AudioCaptureCard(
                 )
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Spacer(modifier = Modifier.height(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 if (!deviceSnapshot.hasRecordAudioPermission) {
-                    Button(onClick = onRequestAudioPermission) {
-                        Text("Grant Audio Permission")
+                    Button(
+                        onClick = onRequestAudioPermission,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Allow Audio Capture")
                     }
                 } else {
                     when (captureState.status) {
                         CaptureStatus.IDLE, CaptureStatus.ERROR -> {
-                            Button(onClick = onStartCapture) {
+                            Button(
+                                onClick = onStartLiveCaptions,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
                                 Icon(
                                     imageVector = Icons.Rounded.PlayArrow,
                                     contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     if (captureState.settings.microphoneFallbackEnabled) {
-                                        "Start Mic Fallback"
+                                        "Start Live Captions (Mic)"
                                     } else {
-                                        "Start Audio Capture"
+                                        "Start Live Captions"
                                     }
                                 )
                             }
                         }
                         CaptureStatus.REQUESTING_CONSENT -> {
-                            Button(onClick = {}, enabled = false) {
-                                Text("Waiting for Consent...")
+                            Button(
+                                onClick = {},
+                                enabled = false,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Confirm Android Capture Prompt...")
                             }
                         }
                         CaptureStatus.CAPTURING, CaptureStatus.BLOCKED_OR_SILENT -> {
@@ -657,7 +523,7 @@ private fun AudioCaptureCard(
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp)
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
                                 Text("Pause")
                             }
                             Button(
@@ -671,8 +537,17 @@ private fun AudioCaptureCard(
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp)
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
                                 Text("Stop")
+                            }
+                            OutlinedButton(onClick = onRedetectLanguage) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Re-detect")
                             }
                         }
                         CaptureStatus.PAUSED -> {
@@ -682,7 +557,7 @@ private fun AudioCaptureCard(
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp)
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
                                 Text("Resume")
                             }
                             OutlinedButton(onClick = onStopCapture) {
@@ -692,27 +567,137 @@ private fun AudioCaptureCard(
                     }
                 }
             }
+        }
+    }
+}
 
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = onOpenLanguageSelector) {
+@Composable
+private fun InAppSubtitleTheaterCard(
+    captureState: CaptureState,
+    onOpenTheaterMode: () -> Unit,
+    onCopyCaption: (String) -> Unit,
+    onSaveSnapshot: () -> Unit
+) {
+    val cap = captureState.captionState
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = Color(0xFF0B1120),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        imageVector = Icons.Rounded.Translate,
+                        imageVector = Icons.Rounded.Subtitles,
                         contentDescription = null,
-                        modifier = Modifier.size(16.dp)
+                        tint = Color(0xFF93C5FD),
+                        modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Select Language / Model")
+                    Text(
+                        text = if (cap.activeAsrLanguage != null) {
+                            "Live Subtitles • ${MilestoneRegistry.displayNameForLanguage(cap.activeAsrLanguage)}"
+                        } else {
+                            "Live Subtitle Reader"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color(0xFF93C5FD),
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
-                if (captureState.isRunning) {
-                    OutlinedButton(onClick = onRedetectLanguage) {
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (cap.committedWordCount > 0) {
+                        IconButton(onClick = onSaveSnapshot) {
+                            Icon(
+                                imageVector = Icons.Rounded.BookmarkAdd,
+                                contentDescription = "Save transcript",
+                                tint = Color(0xFFCBD5E1),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    if (cap.fullTranscriptText.isNotBlank() || cap.hasAnyCaptionText) {
+                        IconButton(
+                            onClick = {
+                                val text = cap.fullTranscriptText.ifBlank {
+                                    listOf(cap.committedTailText, cap.partialOpenText, cap.partialTailText)
+                                        .filter { it.isNotBlank() }
+                                        .joinToString(" ")
+                                }
+                                onCopyCaption(text)
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ContentCopy,
+                                contentDescription = "Copy captions",
+                                tint = Color(0xFFCBD5E1),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    IconButton(onClick = onOpenTheaterMode) {
                         Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
+                            imageVector = Icons.Rounded.Fullscreen,
+                            contentDescription = "Expand subtitle reader",
+                            tint = Color(0xFFCBD5E1),
+                            modifier = Modifier.size(20.dp)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Re-detect")
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 58.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                when {
+                    cap.isEngineLoadingModel -> {
+                        Text(
+                            text = "Preparing speech engine...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color(0xFF94A3B8)
+                        )
+                    }
+                    cap.isBackfillingBuffer -> {
+                        Text(
+                            text = "Catching up recent audio...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color(0xFF94A3B8)
+                        )
+                    }
+                    cap.hasAnyCaptionText -> {
+                        Text(
+                            text = buildLiveTheaterText(cap),
+                            style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
+                            color = Color.White,
+                            maxLines = 3
+                        )
+                    }
+                    cap.asrError != null -> {
+                        Text(
+                            text = cap.asrError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFFCA5A5)
+                        )
+                    }
+                    else -> {
+                        Text(
+                            text = if (captureState.isRunning) {
+                                "Listening — words will appear here in real time..."
+                            } else {
+                                "Live captions also stream directly here—handy if your phone restricts floating overlays."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color(0xFF94A3B8)
+                        )
                     }
                 }
             }
@@ -720,55 +705,154 @@ private fun AudioCaptureCard(
     }
 }
 
-private fun formatMb(bytes: Long): String =
-    String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+@Composable
+private fun TheaterReaderDialog(
+    captureState: CaptureState,
+    onCopy: (String) -> Unit,
+    onSaveSnapshot: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val rootView = LocalView.current
+    DisposableEffect(rootView) {
+        val prev = rootView.keepScreenOn
+        rootView.keepScreenOn = true
+        onDispose { rootView.keepScreenOn = prev }
+    }
+
+    val cap = captureState.captionState
+    val combinedFull = remember(cap.fullTranscriptText, cap.partialOpenText, cap.partialTailText) {
+        buildString {
+            if (cap.fullTranscriptText.isNotBlank()) {
+                append(cap.fullTranscriptText)
+            }
+            val provisional = listOf(cap.partialOpenText, cap.partialTailText)
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
+            if (provisional.isNotBlank()) {
+                if (isNotEmpty()) append(' ')
+                append(provisional)
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Live Reader",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = Color(0xFF090D16),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 220.dp, max = 380.dp)
+            ) {
+                val scroll = rememberScrollState()
+                LaunchedEffect(combinedFull.length) {
+                    scroll.animateScrollTo(scroll.maxValue)
+                }
+                SelectionContainer {
+                    Text(
+                        text = if (cap.hasAnyCaptionText || cap.fullTranscriptText.isNotBlank()) {
+                            combinedFull
+                        } else {
+                            "Waiting for speech..."
+                        },
+                        style = MaterialTheme.typography.headlineSmall.copy(lineHeight = 32.sp),
+                        color = Color.White,
+                        modifier = Modifier
+                            .verticalScroll(scroll)
+                            .padding(16.dp)
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (combinedFull.isNotBlank()) {
+                    TextButton(onClick = { onCopy(combinedFull) }) {
+                        Text("Copy")
+                    }
+                }
+                if (cap.committedWordCount > 0) {
+                    TextButton(onClick = onSaveSnapshot) {
+                        Text("Save")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        }
+    )
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun OverlayControlCard(
+private fun FloatingOverlayControlCard(
     overlayState: OverlayState,
     deviceSnapshot: DeviceCompatibilitySnapshot,
-    onGrantOverlay: () -> Unit,
     onStartOverlay: () -> Unit,
     onStopOverlay: () -> Unit,
     onToggleCaptions: () -> Unit,
     onToggleReposition: () -> Unit,
-    onTogglePreviewText: () -> Unit,
     onToggleBubbleVisible: () -> Unit,
-    onResetPositions: () -> Unit
+    onResetPositions: () -> Unit,
+    onOpenOverlaySettings: () -> Unit,
+    onOpenAppInfo: () -> Unit,
+    onOpenStyle: () -> Unit
 ) {
     Card(
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface
-        )
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Rounded.Layers,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "Floating Button & Subtitle Overlay",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.Layers,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Floating Subtitles",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                TextButton(onClick = onOpenStyle) {
+                    Icon(
+                        imageVector = Icons.Rounded.Palette,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Style")
+                }
             }
-            Spacer(modifier = Modifier.height(6.dp))
+
             Text(
                 text = when {
-                    !deviceSnapshot.canStartOverlay ->
-                        "Grant Display over other apps first to launch the floating bubble and subtitle box."
-                    !overlayState.isOverlayServiceRunning ->
-                        "Start the overlay bubble so you can launch/pause audio capture directly inside any video app."
                     overlayState.isRepositionMode ->
-                        "Reposition mode unlocked: drag the subtitle box over any app, then tap Lock."
-                    overlayState.isCaptionVisible ->
-                        "Overlay running (locked pass-through mode)."
+                        "Drag the subtitle box anywhere on screen, then tap Lock."
+                    overlayState.isOverlayServiceRunning ->
+                        "Floating button active — tap CC over any app to pause, hide, or move subtitles."
+                    deviceSnapshot.hasOverlayPermission ->
+                        "Show subtitles floating directly over YouTube, movies, streams, and games."
                     else ->
-                        "Floating button active (caption overlay temporarily hidden)."
+                        "Optional floating window over other apps (in-app subtitles still work either way)."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -783,21 +867,30 @@ private fun OverlayControlCard(
                 )
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!deviceSnapshot.canStartOverlay) {
-                    Button(onClick = onGrantOverlay) {
-                        Text("Grant Overlay Permission")
-                    }
-                } else if (!overlayState.isOverlayServiceRunning) {
+            Spacer(modifier = Modifier.height(10.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (!overlayState.isOverlayServiceRunning) {
                     Button(onClick = onStartOverlay) {
                         Icon(
                             imageVector = Icons.Rounded.PlayArrow,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text("Start Floating Overlay")
+                    }
+                    if (!deviceSnapshot.hasOverlayPermission) {
+                        OutlinedButton(onClick = onOpenOverlaySettings) {
+                            Text("Overlay Permission")
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            OutlinedButton(onClick = onOpenAppInfo) {
+                                Text("Restricted Fix")
+                            }
+                        }
                     }
                 } else {
                     Button(
@@ -811,18 +904,17 @@ private fun OverlayControlCard(
                             contentDescription = null,
                             modifier = Modifier.size(18.dp)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text("Stop Overlay")
                     }
-                }
-
-                OutlinedButton(onClick = onResetPositions) {
-                    Text("Reset Positions")
+                    OutlinedButton(onClick = onResetPositions) {
+                        Text("Reset Position")
+                    }
                 }
             }
 
             if (overlayState.isOverlayServiceRunning) {
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -841,9 +933,7 @@ private fun OverlayControlCard(
                                 modifier = Modifier.size(16.dp)
                             )
                         },
-                        label = {
-                            Text(if (overlayState.isCaptionVisible) "Captions Visible" else "Captions Hidden")
-                        }
+                        label = { Text(if (overlayState.isCaptionVisible) "Subtitles Shown" else "Subtitles Hidden") }
                     )
                     FilterChip(
                         selected = overlayState.isRepositionMode,
@@ -859,23 +949,12 @@ private fun OverlayControlCard(
                                 modifier = Modifier.size(16.dp)
                             )
                         },
-                        label = {
-                            Text(if (overlayState.isRepositionMode) "Position Unlocked" else "Position Locked")
-                        }
-                    )
-                    FilterChip(
-                        selected = overlayState.isPreviewTextVisible,
-                        onClick = onTogglePreviewText,
-                        label = {
-                            Text(if (overlayState.isPreviewTextVisible) "Preview Text On" else "Preview Text Off")
-                        }
+                        label = { Text(if (overlayState.isRepositionMode) "Drag Unlocked" else "Position Locked") }
                     )
                     FilterChip(
                         selected = overlayState.isBubbleVisible,
                         onClick = onToggleBubbleVisible,
-                        label = {
-                            Text(if (overlayState.isBubbleVisible) "Bubble Shown" else "Restore Bubble")
-                        }
+                        label = { Text(if (overlayState.isBubbleVisible) "Bubble Shown" else "Show Bubble") }
                     )
                 }
             }
@@ -884,262 +963,130 @@ private fun OverlayControlCard(
 }
 
 @Composable
-private fun PermissionsOnboardingCard(
-    deviceSnapshot: DeviceCompatibilitySnapshot,
-    preferredPacksCount: Int,
-    onOpenPermissionPopup: () -> Unit,
-    onRequestOverlay: () -> Unit,
-    onRequestRecordAudio: () -> Unit,
+private fun CompactSetupCard(
+    snapshot: DeviceCompatibilitySnapshot,
+    onOpenSetupWizard: () -> Unit,
+    onRequestAudio: () -> Unit,
     onRequestNotifications: () -> Unit,
     onRequestBatteryPopup: () -> Unit,
-    onOpenAppBatteryDetails: () -> Unit,
-    onOpenLanguagePrompt: () -> Unit
+    onOpenBatteryDetails: () -> Unit
 ) {
+    val allCoreReady = snapshot.areCorePermissionsGranted
     Card(
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
         )
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(14.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Permissions & Device Setup",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-                TextButton(onClick = onOpenPermissionPopup) {
-                    Text("Setup Popup")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = if (allCoreReady) Icons.Rounded.CheckCircle else Icons.Rounded.Security,
+                        contentDescription = null,
+                        tint = if (allCoreReady) {
+                            MaterialTheme.colorScheme.secondary
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (allCoreReady) {
+                            "Core Permissions Ready"
+                        } else {
+                            "Setup Needed"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                TextButton(onClick = onOpenSetupWizard) {
+                    Text("Manage")
                 }
             }
-            StatusRow(
-                label = "Device",
-                value = "${deviceSnapshot.manufacturer} ${deviceSnapshot.model} (Android ${deviceSnapshot.androidRelease}, API ${deviceSnapshot.sdkInt})"
-            )
-            StatusRow(
-                label = "CPU ABI",
-                value = if (deviceSnapshot.supportsArm64) {
-                    "arm64-v8a supported"
-                } else {
-                    "Unsupported (${deviceSnapshot.supportedAbis.joinToString()})"
-                },
-                isPositive = deviceSnapshot.supportsArm64
-            )
 
-            Spacer(modifier = Modifier.height(6.dp))
-            PermissionActionRow(
-                title = "Display over other apps",
-                subtitle = "Required for floating CC button & subtitle overlay",
-                granted = deviceSnapshot.hasOverlayPermission,
-                actionLabel = "Grant",
-                onAction = onRequestOverlay
-            )
-            PermissionActionRow(
-                title = "Audio capture permission",
-                subtitle = "Required by Android for internal playback capture",
-                granted = deviceSnapshot.hasRecordAudioPermission,
-                actionLabel = "Grant",
-                onAction = onRequestRecordAudio
-            )
-            if (deviceSnapshot.requiresNotificationRuntimePermission) {
-                PermissionActionRow(
-                    title = "Notifications (Android 13+)",
-                    subtitle = "Shows persistent capture & overlay controls",
-                    granted = deviceSnapshot.hasNotificationPermission,
-                    actionLabel = "Grant",
-                    onAction = onRequestNotifications
-                )
-            } else {
-                StatusRow(
-                    label = "Notifications",
-                    value = "Active automatically on Android ${deviceSnapshot.androidRelease}",
-                    isPositive = true
-                )
+            if (!snapshot.hasRecordAudioPermission) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Audio Capture needed", style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = onRequestAudio) { Text("Allow") }
+                }
             }
-
-            StatusRow(
-                label = "Battery Exemption",
-                value = if (deviceSnapshot.isIgnoringBatteryOptimizations) "Unrestricted" else "Optimized (recommended: Unrestricted)",
-                isPositive = deviceSnapshot.isIgnoringBatteryOptimizations
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!deviceSnapshot.isIgnoringBatteryOptimizations) {
+            if (snapshot.requiresNotificationRuntimePermission && !snapshot.hasNotificationPermission) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Notification controls needed", style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = onRequestNotifications) { Text("Allow") }
+                }
+            }
+            if (!snapshot.isIgnoringBatteryOptimizations) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     OutlinedButton(onClick = onRequestBatteryPopup) {
                         Icon(
                             imageVector = Icons.Rounded.BatteryChargingFull,
                             contentDescription = null,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Allow Background")
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Unrestricted Battery")
+                    }
+                    if (snapshot.isSamsungDevice) {
+                        TextButton(onClick = onOpenBatteryDetails) {
+                            Text("Samsung Battery")
+                        }
                     }
                 }
-                OutlinedButton(onClick = onOpenAppBatteryDetails) {
-                    Text("App Battery Info")
-                }
-            }
-            Spacer(modifier = Modifier.height(6.dp))
-            OutlinedButton(onClick = onOpenLanguagePrompt) {
-                Text(
-                    if (preferredPacksCount == 0) "Pick Starter Languages" else "Starter Languages ($preferredPacksCount)"
-                )
             }
         }
     }
 }
 
-@Composable
-private fun PermissionActionRow(
-    title: String,
-    subtitle: String,
-    granted: Boolean,
-    actionLabel: String,
-    onAction: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        Spacer(modifier = Modifier.width(8.dp))
-        if (granted) {
-            Text(
-                text = "Granted",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.secondary,
-                fontWeight = FontWeight.SemiBold
-            )
-        } else {
-            TextButton(onClick = onAction) {
-                Text(actionLabel)
-            }
-        }
+private fun buildLiveTheaterText(cap: LiveCaptionState): AnnotatedString {
+    val provisional = listOf(cap.partialOpenText, cap.partialTailText)
+        .filter { it.isNotEmpty() }
+        .joinToString(" ")
+    val committedBudget = (135 - provisional.length - 1).coerceAtLeast(24)
+    val trimmedCommitted = if (cap.committedTailText.isNotEmpty()) {
+        CaptionWordFormatter.tailWindow(cap.committedTailText, maxChars = committedBudget)
+    } else {
+        ""
     }
-}
-
-@Composable
-private fun NativeEngineCard(
-    engineInfoResult: Result<EngineInfo>,
-    isTesting: Boolean,
-    extractedFreshly: Boolean?,
-    selfTestResult: CoreAssetSelfTestResult?,
-    selfTestError: String?,
-    onRunSelfTest: () -> Unit
-) {
-    Card(
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface
-        )
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Rounded.Memory,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
+    return buildAnnotatedString {
+        if (trimmedCommitted.isNotEmpty()) {
+            append(trimmedCommitted)
+        }
+        if (provisional.isNotEmpty()) {
+            if (trimmedCommitted.isNotEmpty()) append(" ")
+            withStyle(
+                SpanStyle(
+                    fontStyle = FontStyle.Italic,
+                    color = Color(0xFF93C5FD)
                 )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "Native TinyASR & TinyLID Engine",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-
-            engineInfoResult.onSuccess { info ->
-                StatusRow("JNI Library", "Loaded (libtinyasr_jni.so • ${info.nativeArch})", isPositive = true)
-                StatusRow("TinyASR API Version", "v${info.tinyasrApiVersion} (${info.expectedSampleRate} Hz PCM f32)")
-            }.onFailure { err ->
-                StatusRow("JNI Library", "Failed: ${err.message}", isPositive = false)
-            }
-
-            if (selfTestResult != null && selfTestResult.ok) {
-                Spacer(modifier = Modifier.height(6.dp))
-                StatusRow(
-                    "Core Models Verified",
-                    "TinyLID (${selfTestResult.lidLanguagesCount} classes, VAD=${selfTestResult.lidHasVad}), " +
-                        "TinyPAR TPAR4 (${selfTestResult.paraBytes / 1024} KB), ${selfTestResult.elapsedMs} ms" +
-                        if (extractedFreshly == true) " [freshly extracted]" else " [cached]",
-                    isPositive = true
-                )
-            } else if (selfTestError != null) {
-                Spacer(modifier = Modifier.height(6.dp))
-                StatusRow("Self-Test Error", selfTestError, isPositive = false)
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-            Button(
-                onClick = onRunSelfTest,
-                enabled = !isTesting && TinyAsrNative.isLibraryLoaded
             ) {
-                if (isTesting) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Verifying Native Runtime...")
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Run Native Engine Self-Test")
-                }
+                append(provisional)
             }
         }
     }
 }
 
-@Composable
-private fun StatusRow(
-    label: String,
-    value: String,
-    isPositive: Boolean? = null
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp),
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.width(140.dp)
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodySmall,
-            fontWeight = FontWeight.Medium,
-            color = when (isPositive) {
-                true -> MaterialTheme.colorScheme.secondary
-                false -> MaterialTheme.colorScheme.error
-                null -> MaterialTheme.colorScheme.onSurface
-            },
-            modifier = Modifier.weight(1f)
-        )
-    }
+private fun copyText(context: Context, text: String) {
+    if (text.isBlank()) return
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    cm.setPrimaryClip(ClipData.newPlainText("CapsOn Subtitles", text))
+    Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
 }

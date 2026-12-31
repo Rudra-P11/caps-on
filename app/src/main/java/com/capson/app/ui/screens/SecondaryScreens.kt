@@ -1,5 +1,9 @@
 package com.capson.app.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +32,7 @@ import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -38,36 +43,48 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.capson.app.BuildConfig
+import com.capson.app.audio.AsrLatencyProfile
 import com.capson.app.audio.AsrPreferencesRepository
 import com.capson.app.audio.CaptureRepository
 import com.capson.app.diagnostics.DiagnosticLogRepository
 import com.capson.app.history.TranscriptRepository
 import com.capson.app.models.ActiveDownloadState
 import com.capson.app.models.CoreModelAssets
+import com.capson.app.models.DeviceCompatibility
 import com.capson.app.models.DownloadStage
 import com.capson.app.models.InstalledPackInfo
 import com.capson.app.models.MilestoneRegistry
 import com.capson.app.models.ModelDownloadManager
 import com.capson.app.models.TinyAsrPackEntry
+import com.capson.app.nativebridge.CoreAssetSelfTestResult
+import com.capson.app.nativebridge.TinyAsrNative
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 private enum class ModelFilter {
     ALL,
     INSTALLED,
-    STARTER
+    POPULAR
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -83,7 +100,6 @@ fun ModelsScreen(
     }
 
     val modelState by ModelDownloadManager.state.collectAsStateWithLifecycle()
-    val coreExtracted = remember { CoreModelAssets.areCoreModelsExtracted(context) }
     var searchQuery by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(ModelFilter.ALL) }
     var showLanguageSelector by remember { mutableStateOf(false) }
@@ -118,7 +134,7 @@ fun ModelsScreen(
             val matchesFilter = when (filter) {
                 ModelFilter.ALL -> true
                 ModelFilter.INSTALLED -> modelState.installedPacks.containsKey(pack.fileName)
-                ModelFilter.STARTER -> pack.isSuggestedStarter || preferredPacks.contains(pack.fileName)
+                ModelFilter.POPULAR -> pack.isSuggestedStarter || preferredPacks.contains(pack.fileName)
             }
             val matchesSearch = q.isEmpty() ||
                 pack.languagesLabel.lowercase().contains(q) ||
@@ -135,11 +151,16 @@ fun ModelsScreen(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Models & Languages",
+                text = "Offline Languages",
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "75 languages supported offline. Download once and caption anywhere with zero mobile data.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
 
@@ -151,14 +172,14 @@ fun ModelsScreen(
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Text(
-                        text = "Quick Language & Model Installer",
+                        text = "Quick Language Installer",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Pick any language by name and install its TinyASR speech model in one tap.",
+                        text = "Pick a language by name to switch and download its offline speech pack in one tap.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
@@ -170,7 +191,7 @@ fun ModelsScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Select Language & Download Model")
+                        Text("Pick Language & Download")
                     }
                 }
             }
@@ -183,15 +204,9 @@ fun ModelsScreen(
                 )
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
-                    Text(
-                        text = "Language Detection & Storage",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
                     SettingToggleRow(
-                        title = "Automatic Language ID (TinyLID)",
-                        subtitle = "Detect spoken language from initial audio automatically",
+                        title = "Automatic Language Detection",
+                        subtitle = "Identify spoken language automatically from initial speech",
                         checked = modelState.autoLanguageDetect,
                         onCheckedChange = { enabled ->
                             if (enabled) {
@@ -202,8 +217,8 @@ fun ModelsScreen(
                         }
                     )
                     SettingToggleRow(
-                        title = "Auto-download Missing Packs",
-                        subtitle = "Download required TinyASR pack automatically if detected language is missing",
+                        title = "Auto-download Needed Languages",
+                        subtitle = "Download a missing offline pack automatically when a new language is detected",
                         checked = modelState.autoDownloadMissingModel,
                         onCheckedChange = { enabled ->
                             ModelDownloadManager.setAutoDownloadMissingModel(context, enabled)
@@ -211,21 +226,13 @@ fun ModelsScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Total storage: ${formatSizeMb(modelState.totalStorageBytes)} " +
-                            "(Core: ${formatSizeMb(modelState.coreModelsBytes)} • " +
-                            "Packs: ${formatSizeMb(modelState.installedPacksBytes)} • " +
-                            "Partial: ${formatSizeMb(modelState.partialCacheBytes)})",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Core pipeline (TinyLID, Silero VAD, TinyPAR): ${if (coreExtracted) "Extracted offline" else "Bundled in APK"}",
+                        text = "Offline storage used: ${formatSizeMb(modelState.totalStorageBytes)} " +
+                            "(${modelState.installedPacks.size} language packs installed)",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = { showLanguageSelector = true }) {
                             Text(
                                 if (modelState.autoLanguageDetect) {
@@ -236,7 +243,7 @@ fun ModelsScreen(
                             )
                         }
                         OutlinedButton(onClick = onEditPreferredPacks) {
-                            Text("Starter Picks (${preferredPacks.size})")
+                            Text("Bookmarked (${preferredPacks.size})")
                         }
                     }
                 }
@@ -252,7 +259,7 @@ fun ModelsScreen(
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Text(
-                            text = "Bookmarked Starter Languages (${pendingStarterPacks.size})",
+                            text = "Bookmarked Languages Ready (${pendingStarterPacks.size})",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
@@ -277,7 +284,7 @@ fun ModelsScreen(
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Download Bookmarked Packs")
+                            Text("Download Bookmarked")
                         }
                     }
                 }
@@ -288,7 +295,7 @@ fun ModelsScreen(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                label = { Text("Search 38 TinyASR packs (75 languages)") },
+                label = { Text("Search 75 languages") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -304,12 +311,12 @@ fun ModelsScreen(
                 FilterChip(
                     selected = filter == ModelFilter.INSTALLED,
                     onClick = { filter = ModelFilter.INSTALLED },
-                    label = { Text("Installed (${modelState.installedPacks.size})") }
+                    label = { Text("Downloaded (${modelState.installedPacks.size})") }
                 )
                 FilterChip(
-                    selected = filter == ModelFilter.STARTER,
-                    onClick = { filter = ModelFilter.STARTER },
-                    label = { Text("Starter") }
+                    selected = filter == ModelFilter.POPULAR,
+                    onClick = { filter = ModelFilter.POPULAR },
+                    label = { Text("Popular") }
                 )
             }
         }
@@ -318,7 +325,7 @@ fun ModelsScreen(
             item {
                 Text(
                     text = if (filter == ModelFilter.INSTALLED) {
-                        "No speech packs installed yet. Tap Select Language & Download Model above or browse All."
+                        "No speech packs downloaded yet. Pick a language above to install it offline."
                     } else {
                         "No language packs match \"$searchQuery\"."
                     },
@@ -371,7 +378,7 @@ private fun PackCard(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "${pack.fileName} • ${pack.sizeMiB} MiB download",
+                        text = "${pack.sizeMiB} MiB offline pack • ${pack.fileName}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -385,7 +392,7 @@ private fun PackCard(
                                 color = MaterialTheme.colorScheme.secondaryContainer
                             ) {
                                 Text(
-                                    text = "Installed",
+                                    text = "Ready",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -394,7 +401,7 @@ private fun PackCard(
                             IconButton(onClick = onDelete) {
                                 Icon(
                                     imageVector = Icons.Rounded.Delete,
-                                    contentDescription = "Delete ${pack.fileName}",
+                                    contentDescription = "Delete ${pack.languagesLabel}",
                                     tint = MaterialTheme.colorScheme.error
                                 )
                             }
@@ -445,7 +452,7 @@ private fun PackCard(
                         IconButton(onClick = onDownload) {
                             Icon(
                                 imageVector = Icons.Rounded.Download,
-                                contentDescription = "Download ${pack.fileName}"
+                                contentDescription = "Download ${pack.languagesLabel}"
                             )
                         }
                     }
@@ -455,7 +462,7 @@ private fun PackCard(
             if (installed != null) {
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "Verified TinyASR codes: ${installed.modelInternalLangs.joinToString()} • ${formatSizeMb(installed.sizeBytesOnDisk)} on disk",
+                    text = "Installed offline (${formatSizeMb(installed.sizeBytesOnDisk)} on device)",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.secondary
                 )
@@ -465,7 +472,7 @@ private fun PackCard(
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 } else {
                     LinearProgressIndicator(
-                        progress = { download.progressFraction },
+                        progress = { download.progressFraction.coerceIn(0f, 1f) },
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -474,12 +481,12 @@ private fun PackCard(
                     DownloadStage.QUEUED -> "Preparing download..."
                     DownloadStage.DOWNLOADING ->
                         "Downloading: ${formatSizeMb(download.bytesDownloaded)} / ${formatSizeMb(download.totalBytes)} (${(download.progressFraction * 100).toInt()}%)"
-                    DownloadStage.DECOMPRESSING -> "Unpacking gzip archive..."
-                    DownloadStage.VERIFYING -> "Validating TinyASR tensor headers..."
+                    DownloadStage.DECOMPRESSING -> "Unpacking offline model..."
+                    DownloadStage.VERIFYING -> "Verifying integrity..."
                     DownloadStage.PAUSED ->
                         "Paused (${formatSizeMb(download.bytesDownloaded)} cached — tap Play to resume)"
                     DownloadStage.FAILED ->
-                        "Failed: ${download.errorMessage ?: "Network error"} (tap Retry to resume)"
+                        "Failed: ${download.errorMessage ?: "Network error"} (tap Retry)"
                 }
                 Text(
                     text = detail,
@@ -505,6 +512,7 @@ fun SettingsScreen(
     onOpenPermissionPopup: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) {
         CaptureRepository.ensureLoaded(context)
         ModelDownloadManager.ensureInitialized(context)
@@ -517,8 +525,42 @@ fun SettingsScreen(
     val saveTranscripts by TranscriptRepository.saveEnabled.collectAsStateWithLifecycle()
     val diagnosticLogs by DiagnosticLogRepository.logs.collectAsStateWithLifecycle()
     val settings = captureState.settings
+
     var showLanguageSelector by remember { mutableStateOf(false) }
-    var showDiagnosticsPanel by remember { mutableStateOf(false) }
+    var showAdvancedTuning by remember { mutableStateOf(false) }
+    var showDiagnostics by remember { mutableStateOf(false) }
+    var showLogs by remember { mutableStateOf(false) }
+    var selfTestRunning by remember { mutableStateOf(false) }
+    var selfTestSummary by remember { mutableStateOf<String?>(null) }
+
+    fun runEngineCheck() {
+        if (selfTestRunning) return
+        selfTestRunning = true
+        selfTestSummary = null
+        scope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    val paths = CoreModelAssets.ensureExtracted(context)
+                    val res: CoreAssetSelfTestResult = TinyAsrNative.verifyCoreAssets(
+                        vadPath = paths.vadFile.absolutePath,
+                        lidPath = paths.lidFile.absolutePath,
+                        paraPath = paths.paraFile.absolutePath
+                    )
+                    res
+                }
+            }
+            outcome.onSuccess { res ->
+                selfTestSummary = if (res.ok) {
+                    "Healthy • v${res.tinyasrApiVersion} • ${res.nativeArch} • ${res.lidLanguagesCount} LID languages (${res.elapsedMs} ms)"
+                } else {
+                    "Check failed: ${res.errorMessage}"
+                }
+            }.onFailure { err ->
+                selfTestSummary = "Error: ${err.message}"
+            }
+            selfTestRunning = false
+        }
+    }
 
     if (showLanguageSelector) {
         LanguageSelectorDialog(
@@ -545,9 +587,9 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Settings & Advanced Preferences",
+                text = "Settings",
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold
             )
@@ -557,98 +599,53 @@ fun SettingsScreen(
             Card {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "Language & Model Automation",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    SettingToggleRow(
-                        title = "Automatic Language Detection (TinyLID)",
-                        subtitle = "Identify language from initial speech automatically",
-                        checked = modelState.autoLanguageDetect,
-                        onCheckedChange = { enabled ->
-                            if (enabled) {
-                                CaptureRepository.enableAutoDetectAndApply(context)
-                            } else {
-                                CaptureRepository.setManualLanguageAndApply(context, modelState.manualLanguageCode)
-                            }
-                        }
-                    )
-                    SettingToggleRow(
-                        title = "Auto-download Missing Language Packs",
-                        subtitle = "Download needed TinyASR pack automatically while buffering audio",
-                        checked = modelState.autoDownloadMissingModel,
-                        onCheckedChange = { enabled ->
-                            ModelDownloadManager.setAutoDownloadMissingModel(context, enabled)
-                        }
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    OutlinedButton(onClick = { showLanguageSelector = true }) {
-                        Text(
-                            if (modelState.autoLanguageDetect) {
-                                "Select Language & Download Model"
-                            } else {
-                                "Manual Language: ${MilestoneRegistry.displayNameForLanguage(modelState.manualLanguageCode)}"
-                            }
-                        )
-                    }
-                }
-            }
-        }
-
-        item {
-            Card {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "Speech Recognition & Performance",
+                        text = "Caption Speed & Behavior",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
                     Spacer(modifier = Modifier.height(6.dp))
 
-                    Text("CPU Threads", style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(1, 2, 3, 4).forEach { count ->
+                    Text("Latency Profile", style = MaterialTheme.typography.labelMedium)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AsrLatencyProfile.entries.forEach { profile ->
                             FilterChip(
-                                selected = asrSettings.cpuThreads == count,
+                                selected = asrSettings.profile == profile,
                                 onClick = {
-                                    AsrPreferencesRepository.update(context) { it.copy(cpuThreads = count) }
+                                    AsrPreferencesRepository.update(context) { cur ->
+                                        when (profile) {
+                                            AsrLatencyProfile.INSTANT_LIVE -> cur.copy(
+                                                cpuThreads = 4,
+                                                beamWidth = 1,
+                                                lowCpuMode = true
+                                            )
+                                            AsrLatencyProfile.BALANCED -> cur.copy(
+                                                cpuThreads = 4,
+                                                beamWidth = 1,
+                                                lowCpuMode = false
+                                            )
+                                            AsrLatencyProfile.HIGH_ACCURACY -> cur.copy(
+                                                cpuThreads = 4,
+                                                beamWidth = 4,
+                                                lowCpuMode = false
+                                            )
+                                        }
+                                    }
                                 },
-                                label = { Text("$count") }
+                                label = { Text(profile.label) }
                             )
                         }
                     }
+                    Text(
+                        text = asrSettings.profile.subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
 
                     Spacer(modifier = Modifier.height(6.dp))
-                    Text("Decoding Accuracy vs Speed", style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = asrSettings.beamWidth == 1,
-                            onClick = {
-                                AsrPreferencesRepository.update(context) { it.copy(beamWidth = 1) }
-                            },
-                            label = { Text("Fast Word-by-Word (Beam 1)") }
-                        )
-                        FilterChip(
-                            selected = asrSettings.beamWidth == 4,
-                            onClick = {
-                                AsrPreferencesRepository.update(context) { it.copy(beamWidth = 4) }
-                            },
-                            label = { Text("Higher Beam (Beam 4)") }
-                        )
-                    }
-
                     SettingToggleRow(
-                        title = "Fast Word-Streaming Guard (Low-CPU Re-decode)",
-                        subtitle = "Spaces out heavy full-sentence re-decodes so word-by-word live streaming stays smooth on mid-range phones",
-                        checked = asrSettings.lowCpuMode,
-                        onCheckedChange = { checked ->
-                            AsrPreferencesRepository.update(context) { it.copy(lowCpuMode = checked) }
-                        }
-                    )
-                    SettingToggleRow(
-                        title = "Show Live Provisional Captions",
-                        subtitle = "Display words immediately as they are recognized before sentence finalization",
+                        title = "Instant Live Words",
+                        subtitle = "Show words immediately while speaking before finalizing sentences",
                         checked = asrSettings.showProvisionalCaptions,
                         onCheckedChange = { checked ->
                             AsrPreferencesRepository.update(context) {
@@ -657,8 +654,8 @@ fun SettingsScreen(
                         }
                     )
                     SettingToggleRow(
-                        title = "Paragraph Formatting (TinyPAR)",
-                        subtitle = "Applies smart line and paragraph breaks when finishing turns",
+                        title = "Smart Punctuation & Paragraphs",
+                        subtitle = "Formats transcripts cleanly when finishing turns or saving to History",
                         checked = asrSettings.useParagraphFormatting,
                         onCheckedChange = { checked ->
                             AsrPreferencesRepository.update(context) {
@@ -670,7 +667,7 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(4.dp))
                     Text("Auto-clear Subtitles After Silence", style = MaterialTheme.typography.labelMedium)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(0 to "Never", 5 to "5s", 8 to "8s", 15 to "15s").forEach { (sec, lbl) ->
+                        listOf(0 to "Never", 3 to "3s", 5 to "5s", 8 to "8s", 15 to "15s").forEach { (sec, lbl) ->
                             FilterChip(
                                 selected = asrSettings.silenceClearSeconds == sec,
                                 onClick = {
@@ -682,6 +679,32 @@ fun SettingsScreen(
                             )
                         }
                     }
+
+                    TextButton(onClick = { showAdvancedTuning = !showAdvancedTuning }) {
+                        Text(if (showAdvancedTuning) "Hide Advanced Engine Tuning" else "Advanced Engine Tuning")
+                    }
+                    if (showAdvancedTuning) {
+                        Text("CPU Worker Threads", style = MaterialTheme.typography.labelMedium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(1, 2, 3, 4).forEach { count ->
+                                FilterChip(
+                                    selected = asrSettings.cpuThreads == count,
+                                    onClick = {
+                                        AsrPreferencesRepository.update(context) { it.copy(cpuThreads = count) }
+                                    },
+                                    label = { Text("$count") }
+                                )
+                            }
+                        }
+                        SettingToggleRow(
+                            title = "Word-Streaming Guard",
+                            subtitle = "Spaces out heavy full-sentence re-decodes so streaming stays instant on mid-range phones",
+                            checked = asrSettings.lowCpuMode,
+                            onCheckedChange = { checked ->
+                                AsrPreferencesRepository.update(context) { it.copy(lowCpuMode = checked) }
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -690,56 +713,88 @@ fun SettingsScreen(
             Card {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "Internal Audio Usages (AudioPlaybackCapture)",
+                        text = "Language Automation",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    SettingToggleRow(
+                        title = "Automatic Language Detection",
+                        subtitle = "Detect spoken language automatically when captions start",
+                        checked = modelState.autoLanguageDetect,
+                        onCheckedChange = { enabled ->
+                            if (enabled) {
+                                CaptureRepository.enableAutoDetectAndApply(context)
+                            } else {
+                                CaptureRepository.setManualLanguageAndApply(context, modelState.manualLanguageCode)
+                            }
+                        }
+                    )
+                    SettingToggleRow(
+                        title = "Auto-download Missing Packs",
+                        subtitle = "Fetch missing offline pack while buffering initial speech",
+                        checked = modelState.autoDownloadMissingModel,
+                        onCheckedChange = { enabled ->
+                            ModelDownloadManager.setAutoDownloadMissingModel(context, enabled)
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedButton(onClick = { showLanguageSelector = true }) {
+                        Text(
+                            if (modelState.autoLanguageDetect) {
+                                "Select Language & Model"
+                            } else {
+                                "Default Language: ${MilestoneRegistry.displayNameForLanguage(modelState.manualLanguageCode)}"
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            Card {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = "Audio Capture Sources",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Choose which audio stream types CapsOn captures from other apps. Changes apply on next capture start.",
+                        text = "Choose which app audio streams CapsOn captures locally.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(8.dp))
 
                     SettingToggleRow(
-                        title = "Media Playback (USAGE_MEDIA)",
-                        subtitle = "Videos, movies, streaming players, music, browsers",
+                        title = "Videos, Streaming & Music",
+                        subtitle = "Standard media players and browsers",
                         checked = settings.captureMediaUsage,
                         onCheckedChange = { checked ->
                             CaptureRepository.updateSettings(context) { it.copy(captureMediaUsage = checked) }
                         }
                     )
                     SettingToggleRow(
-                        title = "Games (USAGE_GAME)",
-                        subtitle = "Game cutscenes, dialogue, and in-game audio",
+                        title = "Games",
+                        subtitle = "Cutscenes and dialogue",
                         checked = settings.captureGameUsage,
                         onCheckedChange = { checked ->
                             CaptureRepository.updateSettings(context) { it.copy(captureGameUsage = checked) }
                         }
                     )
                     SettingToggleRow(
-                        title = "Other App Audio (USAGE_UNKNOWN)",
-                        subtitle = "Apps that do not tag media or game audio attributes",
+                        title = "Other App Audio",
+                        subtitle = "Apps that don't tag media playback explicitly",
                         checked = settings.captureUnknownUsage,
                         onCheckedChange = { checked ->
                             CaptureRepository.updateSettings(context) { it.copy(captureUnknownUsage = checked) }
                         }
                     )
-                }
-            }
-        }
-
-        item {
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                )
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
                     SettingToggleRow(
-                        title = "Optional Microphone Fallback",
-                        subtitle = "Disabled by default. Uses the phone microphone instead of internal MediaProjection capture.",
+                        title = "Microphone Fallback Mode",
+                        subtitle = "Uses phone microphone for apps that block internal capture (requires audible speaker sound)",
                         checked = settings.microphoneFallbackEnabled,
                         onCheckedChange = { checked ->
                             CaptureRepository.updateSettings(context) {
@@ -747,12 +802,6 @@ fun SettingsScreen(
                             }
                         }
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Note: Microphone fallback only works when device speakers are audible to the microphone (not headphones) and may introduce room noise, echo/feedback, or lower caption accuracy.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
             }
         }
@@ -761,14 +810,14 @@ fun SettingsScreen(
             Card {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "Caption History & Local Privacy",
+                        text = "Privacy & History",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     SettingToggleRow(
-                        title = "Save Transcript History Locally",
-                        subtitle = "Stores transcripts on-device with word timestamps for .srt export (never uploaded)",
+                        title = "Save Transcripts Locally",
+                        subtitle = "Audio and speech recognition never leave this device. Network is only used for optional language downloads.",
                         checked = saveTranscripts,
                         onCheckedChange = { checked ->
                             TranscriptRepository.setSaveEnabled(context, checked)
@@ -779,132 +828,131 @@ fun SettingsScreen(
         }
 
         item {
-            Card {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                )
+            ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Debug Info & Diagnostics",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        androidx.compose.material3.TextButton(
-                            onClick = { showDiagnosticsPanel = !showDiagnosticsPanel }
-                        ) {
-                            Text(if (showDiagnosticsPanel) "Hide Logs" else "Show Logs (${diagnosticLogs.size})")
-                        }
-                    }
-                    val cap = captureState.captionState
                     Text(
-                        text = "Capture: ${captureState.status.name} (${captureState.activeSourceMode.name})\n" +
-                            "Audio Format: ${captureState.inputSampleRateHz} Hz • ${captureState.inputChannels} ch • ${String.format(Locale.US, "%.1fs", captureState.bufferedSeconds)} RAM buffer\n" +
-                            "ASR Engine: pack=${cap.activeAsrModelPack ?: "idle"} • lang=${cap.activeAsrLanguage ?: "auto"} • ${String.format(Locale.US, "%.2fx RT", cap.lastPushRtf)} (${cap.partialEventCount} live / ${cap.commitEventCount} final)",
+                        text = "Permissions & About",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "CapsOn v${BuildConfig.VERSION_NAME} • On-device speech engine",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = {
-                                val report = DiagnosticLogRepository.formatReport(context)
-                                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                                cm.setPrimaryClip(android.content.ClipData.newPlainText("CapsOn Diagnostics", report))
-                                android.widget.Toast.makeText(context, "Diagnostic report copied", android.widget.Toast.LENGTH_SHORT).show()
-                            }
-                        ) {
-                            Text("Copy Report")
-                        }
-                        OutlinedButton(onClick = { DiagnosticLogRepository.clear() }) {
-                            Text("Clear Logs")
-                        }
-                    }
-
-                    if (showDiagnosticsPanel) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        val logText = if (diagnosticLogs.isEmpty()) {
-                            "No diagnostic events logged yet."
-                        } else {
-                            val fmt = java.text.SimpleDateFormat("HH:mm:ss", Locale.US)
-                            diagnosticLogs.takeLast(40).joinToString("\n") { entry ->
-                                val tag = if (entry.isError) "!${entry.tag}" else entry.tag
-                                "${fmt.format(java.util.Date(entry.timestampMs))} [$tag] ${entry.message}"
-                            }
-                        }
-                        Surface(
-                            shape = MaterialTheme.shapes.small,
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 180.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(10.dp)
-                            ) {
-                                Text(
-                                    text = logText,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
-                                    )
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            Card {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "Build & Onboarding",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Application ID: ${BuildConfig.APPLICATION_ID}\n" +
-                            "Version: ${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})\n" +
-                            "Target ABI: arm64-v8a • Min Android: 11 (API 30) • Target Android: 15 (API 35)\n" +
-                            "Cert SHA-256: ${BuildConfig.KEYSTORE_CERT_SHA256}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         OutlinedButton(onClick = onOpenPermissionPopup) {
                             Text("Permission Setup")
                         }
                         OutlinedButton(onClick = onOpenLanguagePrompt) {
-                            Text("Starter Languages")
+                            Text("Popular Languages")
+                        }
+                        OutlinedButton(onClick = { DeviceCompatibility.openAppDetailsSettings(context) }) {
+                            Text("App Info")
                         }
                     }
-                }
-            }
-        }
 
-        item {
-            Card {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "Known Android Platform Limitations",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
                     Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "• DRM-protected streams (Widevine L1, Netflix, etc.) and apps with allowAudioPlaybackCapture=false return silence at the OS level.\n" +
-                            "• Android 14+ enforces single-use MediaProjection consent tokens when starting new capture sessions.\n" +
-                            "• Android 12+ untrusted touch rules require locked overlays to use FLAG_NOT_TOUCHABLE so video controls remain clickable.\n" +
-                            "• Speech recognition never uploads audio; network access is used solely for optional model downloads.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    TextButton(onClick = { showDiagnostics = !showDiagnostics }) {
+                        Text(if (showDiagnostics) "Hide System Diagnostics" else "System Diagnostics & Telemetry")
+                    }
+
+                    if (showDiagnostics) {
+                        val cap = captureState.captionState
+                        Text(
+                            text = "App ID: ${BuildConfig.APPLICATION_ID} (code ${BuildConfig.VERSION_CODE})\n" +
+                                "Cert: ${BuildConfig.KEYSTORE_CERT_SHA256}\n" +
+                                "Capture: ${captureState.status.name} • ${captureState.inputSampleRateHz} Hz • ${captureState.inputChannels} ch\n" +
+                                "ASR: pack=${cap.activeAsrModelPack ?: "idle"} • lang=${cap.activeAsrLanguage ?: "auto"} • ${String.format(Locale.US, "%.2fx RT", cap.lastPushRtf)} (${cap.partialEventCount} live / ${cap.commitEventCount} final)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        selfTestSummary?.let { summary ->
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = summary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = ::runEngineCheck,
+                                enabled = !selfTestRunning
+                            ) {
+                                if (selfTestRunning) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                }
+                                Text("Engine Self-Test")
+                            }
+                            OutlinedButton(onClick = { showLogs = !showLogs }) {
+                                Text(if (showLogs) "Hide Logs" else "Logs (${diagnosticLogs.size})")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val report = DiagnosticLogRepository.formatReport(context)
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("CapsOn Diagnostics", report))
+                                    Toast.makeText(context, "Diagnostic report copied", Toast.LENGTH_SHORT).show()
+                                }
+                            ) {
+                                Text("Copy Report")
+                            }
+                            OutlinedButton(onClick = { DiagnosticLogRepository.clear() }) {
+                                Text("Clear")
+                            }
+                        }
+
+                        if (showLogs) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            val logText = if (diagnosticLogs.isEmpty()) {
+                                "No diagnostic events logged yet."
+                            } else {
+                                val fmt = SimpleDateFormat("HH:mm:ss", Locale.US)
+                                diagnosticLogs.takeLast(40).joinToString("\n") { entry ->
+                                    val tag = if (entry.isError) "!${entry.tag}" else entry.tag
+                                    "${fmt.format(Date(entry.timestampMs))} [$tag] ${entry.message}"
+                                }
+                            }
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = MaterialTheme.colorScheme.surface,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 180.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(10.dp)
+                                ) {
+                                    Text(
+                                        text = logText,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = FontFamily.Monospace
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -92,7 +92,7 @@ fun LanguageSelectorDialog(
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Automatic Detection (TinyLID)",
+                            text = "Automatic Detection",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -193,8 +193,8 @@ fun LanguageSelectorDialog(
                                         download?.stage == DownloadStage.FAILED ->
                                             "Failed: ${download.errorMessage ?: "Network error"}"
                                         code.equals("en", ignoreCase = true) ->
-                                            "${resolved.pack.fileName} (${resolved.pack.sizeMiB} MiB • tinyasr English pack)"
-                                        else -> "${resolved.pack.fileName} (${resolved.pack.sizeMiB} MiB)"
+                                            "${resolved.pack.sizeMiB} MiB • Default English offline pack"
+                                        else -> "${resolved.pack.sizeMiB} MiB • ${resolved.pack.fileName}"
                                     }
                                     Text(
                                         text = packInfo,

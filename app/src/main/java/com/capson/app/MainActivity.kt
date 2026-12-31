@@ -40,6 +40,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import kotlinx.coroutines.delay
 import com.capson.app.models.DeviceCompatibility
 import com.capson.app.models.OnboardingPreferences
 import com.capson.app.ui.screens.AppearanceScreen
@@ -85,7 +86,7 @@ private enum class TopDestination(
     val icon: ImageVector
 ) {
     Home("home", "Home", Icons.Rounded.Home),
-    Models("models", "Models", Icons.Rounded.Translate),
+    Models("models", "Languages", Icons.Rounded.Translate),
     Style("style", "Style", Icons.Rounded.Subtitles),
     History("history", "History", Icons.Rounded.History),
     Settings("settings", "Settings", Icons.Rounded.Settings)
@@ -128,14 +129,24 @@ private fun CapsOnApp(
         deviceSnapshot = DeviceCompatibility.inspect(context)
     }
 
+    var resumeTick by remember { mutableStateOf(0) }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 deviceSnapshot = DeviceCompatibility.inspect(context)
+                resumeTick++
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Android 11-15 updates AppOpsManager asynchronously when returning from Settings (~300-500ms lag).
+    LaunchedEffect(resumeTick) {
+        if (resumeTick > 0) {
+            delay(450L)
+            deviceSnapshot = DeviceCompatibility.inspect(context)
+        }
     }
 
     val navController = rememberNavController()
@@ -167,6 +178,9 @@ private fun CapsOnApp(
             },
             onGrantOverlay = {
                 DeviceCompatibility.openOverlaySettings(context)
+            },
+            onOpenAppInfo = {
+                DeviceCompatibility.openAppDetailsSettings(context)
             },
             onRequestBatteryUnrestricted = {
                 DeviceCompatibility.requestIgnoreBatteryOptimizations(context)
@@ -223,8 +237,13 @@ private fun CapsOnApp(
             ) {
                 composable(TopDestination.Home.route) {
                     HomeScreen(
-                        preferredPacks = preferredPacks,
-                        onOpenLanguagePrompt = { showLanguageDialog = true },
+                        onOpenStyle = {
+                            navController.navigate(TopDestination.Style.route) {
+                                popUpTo(TopDestination.Home.route) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
                         onOpenPermissionPopup = { showPermissionPopup = true }
                     )
                 }

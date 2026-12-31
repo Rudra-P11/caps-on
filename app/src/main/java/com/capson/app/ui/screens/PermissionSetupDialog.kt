@@ -1,5 +1,6 @@
 package com.capson.app.ui.screens
 
+import android.os.Build
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,6 +17,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -31,15 +33,14 @@ fun PermissionSetupDialog(
     onGrantRecordAudio: () -> Unit,
     onGrantNotifications: () -> Unit,
     onGrantOverlay: () -> Unit,
+    onOpenAppInfo: () -> Unit = {},
     onRequestBatteryUnrestricted: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val nextAction: Pair<String, () -> Unit>? = when {
-        !snapshot.hasRecordAudioPermission -> "Grant Audio Permission" to onGrantRecordAudio
+    val nextRequired: Pair<String, () -> Unit>? = when {
+        !snapshot.hasRecordAudioPermission -> "Allow Audio Capture" to onGrantRecordAudio
         snapshot.requiresNotificationRuntimePermission && !snapshot.hasNotificationPermission ->
-            "Grant Notification Permission" to onGrantNotifications
-        !snapshot.hasOverlayPermission -> "Enable Overlay Switch" to onGrantOverlay
-        !snapshot.isIgnoringBatteryOptimizations -> "Allow Background Running" to onRequestBatteryUnrestricted
+            "Allow Notifications" to onGrantNotifications
         else -> null
     }
 
@@ -47,7 +48,7 @@ fun PermissionSetupDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = "Quick Permission Setup",
+                text = "Quick Setup",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold
             )
@@ -55,64 +56,87 @@ fun PermissionSetupDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Grant these once so CapsOn can capture eligible app audio and display floating subtitles cleanly. " +
-                        "(System screen/audio capture consent is asked per session when you press Start Captions.)",
+                    text = "CapsOn processes all speech strictly on your phone. Grant audio access below to start captioning videos and streams.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
                 PermissionDialogItem(
-                    title = "1. Audio Capture (In-app popup)",
-                    description = "Required by Android for internal playback capture.",
+                    title = "Audio Capture (Required)",
+                    description = "Allows Android to stream eligible app playback audio locally.",
                     granted = snapshot.hasRecordAudioPermission,
+                    actionLabel = "Allow",
                     onClick = onGrantRecordAudio
                 )
 
                 if (snapshot.requiresNotificationRuntimePermission) {
                     PermissionDialogItem(
-                        title = "2. Notifications (In-app popup)",
-                        description = "Shows persistent capture & overlay controls.",
+                        title = "Notifications (Required)",
+                        description = "Shows quick pause/stop controls while live captions run.",
                         granted = snapshot.hasNotificationPermission,
+                        actionLabel = "Allow",
                         onClick = onGrantNotifications
                     )
                 }
 
                 PermissionDialogItem(
-                    title = if (snapshot.requiresNotificationRuntimePermission) {
-                        "3. Display Over Other Apps (System toggle)"
-                    } else {
-                        "2. Display Over Other Apps (System toggle)"
-                    },
-                    description = "Android opens CapsOn's single overlay switch — toggle it on and press Back.",
+                    title = "Floating Subtitles Over Apps (Optional)",
+                    description = "Lets subtitles float over YouTube, movies, or games. In-app live captions still work if skipped.",
                     granted = snapshot.hasOverlayPermission,
+                    actionLabel = "Enable",
                     onClick = onGrantOverlay
                 )
 
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !snapshot.hasOverlayPermission) {
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text(
+                                text = "Android 13–15 Sideload Note: If 'Display over other apps' is greyed out as a restricted setting, open App Info → top-right ⋮ menu → Allow restricted settings.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            TextButton(onClick = onOpenAppInfo) {
+                                Text("Open App Info")
+                            }
+                        }
+                    }
+                }
+
                 PermissionDialogItem(
-                    title = if (snapshot.requiresNotificationRuntimePermission) {
-                        "4. Unrestricted Battery (Optional popup)"
+                    title = "Unrestricted Background Battery (Recommended)",
+                    description = if (snapshot.isSamsungDevice) {
+                        "Recommended on Samsung One UI so long videos don't pause captions."
                     } else {
-                        "3. Unrestricted Battery (Optional popup)"
+                        "Keeps live captions active during long playback sessions."
                     },
-                    description = "Recommended on Samsung One UI so long videos stay uninterrupted.",
                     granted = snapshot.isIgnoringBatteryOptimizations,
+                    actionLabel = "Allow",
                     onClick = onRequestBatteryUnrestricted
                 )
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(if (snapshot.areCorePermissionsGranted) "Done" else "Skip for now")
+            if (nextRequired != null) {
+                TextButton(onClick = onDismiss) {
+                    Text("Not Now")
+                }
+            } else if (!snapshot.hasOverlayPermission) {
+                TextButton(onClick = onGrantOverlay) {
+                    Text("Overlay Settings")
+                }
             }
         },
         confirmButton = {
-            if (nextAction != null) {
-                Button(onClick = nextAction.second) {
-                    Text(nextAction.first)
+            if (nextRequired != null) {
+                Button(onClick = nextRequired.second) {
+                    Text(nextRequired.first)
                 }
             } else {
                 Button(onClick = onDismiss) {
-                    Text("All Set")
+                    Text("Continue")
                 }
             }
         }
@@ -124,6 +148,7 @@ private fun PermissionDialogItem(
     title: String,
     description: String,
     granted: Boolean,
+    actionLabel: String,
     onClick: () -> Unit
 ) {
     Row(
@@ -159,7 +184,7 @@ private fun PermissionDialogItem(
         }
         if (!granted) {
             TextButton(onClick = onClick) {
-                Text("Grant")
+                Text(actionLabel)
             }
         }
     }
