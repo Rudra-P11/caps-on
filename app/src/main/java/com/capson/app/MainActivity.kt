@@ -44,11 +44,11 @@ import com.capson.app.models.DeviceCompatibility
 import com.capson.app.models.OnboardingPreferences
 import com.capson.app.ui.screens.AppearanceScreen
 import com.capson.app.ui.screens.FirstLaunchLanguageDialog
+import com.capson.app.ui.screens.HistoryScreen
 import com.capson.app.ui.screens.HomeScreen
 import com.capson.app.ui.screens.ModelsScreen
 import com.capson.app.ui.screens.PermissionSetupDialog
 import com.capson.app.ui.screens.SettingsScreen
-import com.capson.app.ui.screens.UpcomingMilestoneScreen
 import com.capson.app.ui.theme.CapsOnTheme
 
 class MainActivity : ComponentActivity() {
@@ -238,16 +238,7 @@ private fun CapsOnApp(
                     AppearanceScreen()
                 }
                 composable(TopDestination.History.route) {
-                    UpcomingMilestoneScreen(
-                        title = "Caption History",
-                        milestoneNumber = 7,
-                        description = "Review locally saved session transcripts, copy full text, delete entries, and export subtitles as timestamped .srt files.",
-                        plannedItems = listOf(
-                            "On-device local transcript storage",
-                            "Accurate .srt timings from TinyASR word timestamps",
-                            "Transcript copy, share, and deletion controls"
-                        )
-                    )
+                    HistoryScreen()
                 }
                 composable(TopDestination.Settings.route) {
                     SettingsScreen(

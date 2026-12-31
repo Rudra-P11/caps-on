@@ -96,6 +96,9 @@ object CaptureRepository {
     @Volatile
     var onLanguageConfigChanged: (() -> Unit)? = null
 
+    @Volatile
+    var onSaveTranscriptRequested: (() -> Unit)? = null
+
     private val _state = MutableStateFlow(CaptureState())
     val state: StateFlow<CaptureState> = _state.asStateFlow()
 
@@ -141,6 +144,10 @@ object CaptureRepository {
     fun enableAutoDetectAndApply(context: Context) {
         ModelDownloadManager.setAutoLanguageDetect(context, true)
         onLanguageConfigChanged?.invoke()
+    }
+
+    fun requestSaveCurrentTranscript() {
+        onSaveTranscriptRequested?.invoke()
     }
 
     fun updateLanguageState(languageState: LanguagePipelineState) {

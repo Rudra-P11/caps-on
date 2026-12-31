@@ -1,6 +1,7 @@
 package com.capson.app.models
 
 import android.content.Context
+import com.capson.app.diagnostics.DiagnosticLogRepository
 import com.capson.app.nativebridge.TinyAsrNative
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -261,6 +262,11 @@ object ModelDownloadManager {
                     } else {
                         val partLen = File(packsDirectory(appCtx), "${pack.fileName}$PART_SUFFIX")
                             .takeIf { it.exists() }?.length() ?: 0L
+                        DiagnosticLogRepository.log(
+                            "Models",
+                            "Download failed (${pack.fileName}): ${err.message ?: err.javaClass.simpleName}",
+                            isError = true
+                        )
                         updateDownloadState(
                             pack.fileName,
                             ActiveDownloadState(
@@ -427,6 +433,7 @@ object ModelDownloadManager {
         }
         writeMetaLangs(metaFile, inspection.langs.ifEmpty { pack.languageCodes })
         partFile.delete()
+        DiagnosticLogRepository.log("Models", "Installed ${pack.tzfFileName} (${inspection.langs.joinToString()})")
 
         _state.update { current ->
             val updated = current.downloads.toMutableMap()

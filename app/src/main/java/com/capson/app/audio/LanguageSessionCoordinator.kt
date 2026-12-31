@@ -1,6 +1,7 @@
 package com.capson.app.audio
 
 import android.content.Context
+import com.capson.app.diagnostics.DiagnosticLogRepository
 import com.capson.app.models.CoreModelAssets
 import com.capson.app.models.DownloadStage
 import com.capson.app.models.MilestoneRegistry
@@ -281,6 +282,10 @@ class LanguageSessionCoordinator(
                             activeConfidence = result.confidence
                             activeTopCandidates = result.topCandidates
                             isAutoDetectedCurrent = true
+                            DiagnosticLogRepository.log(
+                                "TinyLID",
+                                "Identified ${result.language} (${(result.confidence * 100).toInt()}%, ${result.elapsedMs} ms)"
+                            )
                             syncDownloadOrReadyState(result.language)
                         }
                     } else if (result.noSpeech && activeLanguageLocked == null) {

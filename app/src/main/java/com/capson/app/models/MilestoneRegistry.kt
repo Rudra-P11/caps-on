@@ -68,7 +68,7 @@ object MilestoneRegistry {
             number = 7,
             title = "Transcript History, SRT Export & Diagnostics",
             summary = "Local transcript storage, copy/delete, timestamped .srt subtitle export, and advanced audio/ASR debug telemetry.",
-            isComplete = false
+            isComplete = true
         )
     )
 

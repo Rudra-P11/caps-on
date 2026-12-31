@@ -28,6 +28,7 @@ import com.capson.app.audio.CaptureRepository
 import com.capson.app.audio.CaptureService
 import com.capson.app.audio.CaptureState
 import com.capson.app.audio.CaptureStatus
+import com.capson.app.diagnostics.DiagnosticLogRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -360,6 +361,7 @@ class OverlayService : Service() {
         if (view.parent == null) {
             runCatching { windowManager.addView(view, params) }
                 .onFailure { err ->
+                    DiagnosticLogRepository.log("Overlay", "Failed to add subtitle window: ${err.message}", isError = true)
                     OverlayRepository.setServiceRunning(false, error = err.message)
                     stopSelf()
                 }

@@ -1,6 +1,7 @@
 package com.capson.app.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -9,11 +10,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
@@ -49,6 +53,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.capson.app.BuildConfig
 import com.capson.app.audio.AsrPreferencesRepository
 import com.capson.app.audio.CaptureRepository
+import com.capson.app.diagnostics.DiagnosticLogRepository
+import com.capson.app.history.TranscriptRepository
 import com.capson.app.models.ActiveDownloadState
 import com.capson.app.models.CoreModelAssets
 import com.capson.app.models.DownloadStage
@@ -492,55 +498,6 @@ private fun PackCard(
 private fun formatSizeMb(bytes: Long): String =
     String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
 
-@Composable
-fun UpcomingMilestoneScreen(
-    title: String,
-    milestoneNumber: Int,
-    description: String,
-    plannedItems: List<String>
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold
-        )
-        Card(
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-            )
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text(
-                    text = "Scheduled for Milestone $milestoneNumber",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = description,
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                plannedItems.forEach { item ->
-                    Text(
-                        text = "• $item",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 2.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
@@ -552,12 +509,16 @@ fun SettingsScreen(
         CaptureRepository.ensureLoaded(context)
         ModelDownloadManager.ensureInitialized(context)
         AsrPreferencesRepository.ensureLoaded(context)
+        TranscriptRepository.ensureLoaded(context)
     }
     val captureState by CaptureRepository.state.collectAsStateWithLifecycle()
     val modelState by ModelDownloadManager.state.collectAsStateWithLifecycle()
     val asrSettings by AsrPreferencesRepository.settings.collectAsStateWithLifecycle()
+    val saveTranscripts by TranscriptRepository.saveEnabled.collectAsStateWithLifecycle()
+    val diagnosticLogs by DiagnosticLogRepository.logs.collectAsStateWithLifecycle()
     val settings = captureState.settings
     var showLanguageSelector by remember { mutableStateOf(false) }
+    var showDiagnosticsPanel by remember { mutableStateOf(false) }
 
     if (showLanguageSelector) {
         LanguageSelectorDialog(
@@ -792,6 +753,107 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+        }
+
+        item {
+            Card {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = "Caption History & Local Privacy",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    SettingToggleRow(
+                        title = "Save Transcript History Locally",
+                        subtitle = "Stores transcripts on-device with word timestamps for .srt export (never uploaded)",
+                        checked = saveTranscripts,
+                        onCheckedChange = { checked ->
+                            TranscriptRepository.setSaveEnabled(context, checked)
+                        }
+                    )
+                }
+            }
+        }
+
+        item {
+            Card {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Debug Info & Diagnostics",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        androidx.compose.material3.TextButton(
+                            onClick = { showDiagnosticsPanel = !showDiagnosticsPanel }
+                        ) {
+                            Text(if (showDiagnosticsPanel) "Hide Logs" else "Show Logs (${diagnosticLogs.size})")
+                        }
+                    }
+                    val cap = captureState.captionState
+                    Text(
+                        text = "Capture: ${captureState.status.name} (${captureState.activeSourceMode.name})\n" +
+                            "Audio Format: ${captureState.inputSampleRateHz} Hz • ${captureState.inputChannels} ch • ${String.format(Locale.US, "%.1fs", captureState.bufferedSeconds)} RAM buffer\n" +
+                            "ASR Engine: pack=${cap.activeAsrModelPack ?: "idle"} • lang=${cap.activeAsrLanguage ?: "auto"} • ${String.format(Locale.US, "%.2fx RT", cap.lastPushRtf)} (${cap.partialEventCount} live / ${cap.commitEventCount} final)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                val report = DiagnosticLogRepository.formatReport(context)
+                                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                cm.setPrimaryClip(android.content.ClipData.newPlainText("CapsOn Diagnostics", report))
+                                android.widget.Toast.makeText(context, "Diagnostic report copied", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        ) {
+                            Text("Copy Report")
+                        }
+                        OutlinedButton(onClick = { DiagnosticLogRepository.clear() }) {
+                            Text("Clear Logs")
+                        }
+                    }
+
+                    if (showDiagnosticsPanel) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        val logText = if (diagnosticLogs.isEmpty()) {
+                            "No diagnostic events logged yet."
+                        } else {
+                            val fmt = java.text.SimpleDateFormat("HH:mm:ss", Locale.US)
+                            diagnosticLogs.takeLast(40).joinToString("\n") { entry ->
+                                val tag = if (entry.isError) "!${entry.tag}" else entry.tag
+                                "${fmt.format(java.util.Date(entry.timestampMs))} [$tag] ${entry.message}"
+                            }
+                        }
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 180.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(10.dp)
+                            ) {
+                                Text(
+                                    text = logText,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                                    )
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -2,6 +2,8 @@ package com.capson.app.audio
 
 import android.content.Context
 import android.os.Process
+import com.capson.app.diagnostics.DiagnosticLogRepository
+import com.capson.app.history.TranscriptRepository
 import com.capson.app.models.CoreModelAssets
 import com.capson.app.nativebridge.AsrStreamEvent
 import com.capson.app.nativebridge.AsrWord
@@ -13,8 +15,8 @@ import kotlin.concurrent.thread
 
 /**
  * Dedicated background streaming ASR worker.
- * Handles model loading, 15s startup audio backfill without frame gaps, live streaming chunks,
- * mid-session language switching, and clean session teardown.
+ * Handles model loading, startup audio backfill without frame gaps, live streaming chunks,
+ * mid-session language switching, monotonic session timestamps, and transcript persistence.
  */
 class AsrStreamEngine(private val context: Context) {
 
@@ -27,6 +29,7 @@ class AsrStreamEngine(private val context: Context) {
         data class Activate(val spec: TargetModelSpec) : Command
         data class UnloadIfPack(val packFileName: String) : Command
         data object PauseAndFlush : Command
+        data object SaveNow : Command
         data object StopAndDestroy : Command
     }
 
@@ -47,6 +50,11 @@ class AsrStreamEngine(private val context: Context) {
     private var activeSessionLang: String? = null
     private var sessionHandle: Long = 0L
 
+    private var transcriptSessionId = TranscriptRepository.newSessionId()
+    private var transcriptCreatedAtMs = System.currentTimeMillis()
+    private var timelineOffsetSec = 0f
+    private var subSessionWordStartIndex = 0
+
     private val committedWords = ArrayList<AsrWord>()
     private val fullTranscriptBuilder = StringBuilder()
     private var partialEventCount = 0
@@ -57,6 +65,11 @@ class AsrStreamEngine(private val context: Context) {
     fun start() {
         if (running) return
         AsrPreferencesRepository.ensureLoaded(context)
+        TranscriptRepository.ensureLoaded(context)
+        transcriptSessionId = TranscriptRepository.newSessionId()
+        transcriptCreatedAtMs = System.currentTimeMillis()
+        timelineOffsetSec = 0f
+        subSessionWordStartIndex = 0
         running = true
         workerThread = thread(start = true, name = "CapsOn-AsrEngine") {
             Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY)
@@ -79,7 +92,6 @@ class AsrStreamEngine(private val context: Context) {
     fun enqueueLiveAudio(samples16k: FloatArray) {
         if (!acceptLiveAudio || !running || samples16k.isEmpty()) return
         if (!liveAudioQueue.offer(samples16k)) {
-            // Drop oldest queued chunk if CPU falls temporarily behind so latency never balloons.
             liveAudioQueue.poll()
             liveAudioQueue.offer(samples16k)
         }
@@ -89,6 +101,12 @@ class AsrStreamEngine(private val context: Context) {
         acceptLiveAudio = false
         liveAudioQueue.clear()
         commandQueue.offer(Command.PauseAndFlush)
+    }
+
+    fun saveTranscriptSnapshotNow() {
+        if (running) {
+            commandQueue.offer(Command.SaveNow)
+        }
     }
 
     @Synchronized
@@ -119,13 +137,12 @@ class AsrStreamEngine(private val context: Context) {
                         val expectedTzf = cmd.packFileName.removeSuffix(".gz")
                         val currentPackName = loadedPackPath?.let { File(it).name }
                         if (currentPackName == null || currentPackName == expectedTzf || currentPackName == cmd.packFileName) {
-                            acceptLiveAudio = false
-                            liveAudioQueue.clear()
-                            pcmChunkAccumulator.clear()
-                            destroySessionOnly()
+                            flushPendingAndFinishSession(pcmChunkAccumulator)
                             destroyModelsOnly()
                             committedWords.clear()
                             fullTranscriptBuilder.clear()
+                            subSessionWordStartIndex = 0
+                            timelineOffsetSec = 0f
                             partialEventCount = 0
                             commitEventCount = 0
                             smoothedRtf = 0f
@@ -137,6 +154,10 @@ class AsrStreamEngine(private val context: Context) {
                         flushPendingAndFinishSession(pcmChunkAccumulator)
                         continue
                     }
+                    Command.SaveNow -> {
+                        persistTranscript(force = true)
+                        continue
+                    }
                     Command.StopAndDestroy -> {
                         flushPendingAndFinishSession(pcmChunkAccumulator)
                         break
@@ -145,7 +166,6 @@ class AsrStreamEngine(private val context: Context) {
                 }
 
                 if (sessionHandle != 0L) {
-                    // Prevent unbounded queue lag if CPU temporarily spikes behind playback.
                     while (liveAudioQueue.size > MAX_LIVE_QUEUE_CHUNKS) {
                         liveAudioQueue.poll()
                     }
@@ -173,11 +193,14 @@ class AsrStreamEngine(private val context: Context) {
                     }
                 } else {
                     val cmd = commandQueue.poll(120L, TimeUnit.MILLISECONDS)
-                    if (cmd is Command.Activate) {
-                        pcmChunkAccumulator.clear()
-                        handleActivate(cmd.spec)
-                    } else if (cmd is Command.StopAndDestroy) {
-                        break
+                    when (cmd) {
+                        is Command.Activate -> {
+                            pcmChunkAccumulator.clear()
+                            handleActivate(cmd.spec)
+                        }
+                        Command.SaveNow -> persistTranscript(force = true)
+                        Command.StopAndDestroy -> break
+                        else -> {}
                     }
                 }
             }
@@ -197,7 +220,7 @@ class AsrStreamEngine(private val context: Context) {
         val prefs = AsrPreferencesRepository.settings.value
         val needsInitialBackfill = sessionHandle == 0L && committedWords.isEmpty()
 
-        // Close any previous open session first so committed words flush cleanly.
+        // Close any previous open session first so committed words flush with timestamps cleanly.
         if (sessionHandle != 0L) {
             val finishRes = TinyAsrNative.finishAsrSession(sessionHandle)
             if (finishRes.ok) {
@@ -205,6 +228,11 @@ class AsrStreamEngine(private val context: Context) {
             }
             destroySessionOnly()
         }
+
+        if (committedWords.isNotEmpty()) {
+            timelineOffsetSec = (committedWords.last().endSec + 0.25f).coerceAtLeast(timelineOffsetSec)
+        }
+        subSessionWordStartIndex = committedWords.size
 
         if (!samePack) {
             destroyModelsOnly()
@@ -224,16 +252,22 @@ class AsrStreamEngine(private val context: Context) {
                 threads = prefs.cpuThreads
             )
             if (!loadRes.ok || loadRes.handle == 0L) {
+                val msg = loadRes.errorMessage ?: "Failed to load ASR model"
+                DiagnosticLogRepository.log("ASR", "Model load failed (${spec.tzfFile.name}): $msg", isError = true)
                 CaptureRepository.updateCaptionState(
                     CaptureRepository.state.value.captionState.copy(
                         isEngineLoadingModel = false,
-                        asrError = loadRes.errorMessage ?: "Failed to load ASR model"
+                        asrError = msg
                     )
                 )
                 return
             }
             modelsHandle = loadRes.handle
             loadedPackPath = spec.tzfFile.absolutePath
+            DiagnosticLogRepository.log(
+                "ASR",
+                "Loaded ${spec.tzfFile.name} (${loadRes.elapsedMs} ms, threads=${prefs.cpuThreads}, tinypar=${loadRes.paraLoaded})"
+            )
         }
 
         val sessionRes = TinyAsrNative.createAsrSession(
@@ -243,10 +277,12 @@ class AsrStreamEngine(private val context: Context) {
             lowCpu = prefs.lowCpuMode
         )
         if (!sessionRes.ok || sessionRes.handle == 0L) {
+            val msg = sessionRes.errorMessage ?: "Failed to create ASR session"
+            DiagnosticLogRepository.log("ASR", "Session init failed (${spec.languageCode}): $msg", isError = true)
             CaptureRepository.updateCaptionState(
                 CaptureRepository.state.value.captionState.copy(
                     isEngineLoadingModel = false,
-                    asrError = sessionRes.errorMessage ?: "Failed to create ASR session"
+                    asrError = msg
                 )
             )
             return
@@ -254,8 +290,11 @@ class AsrStreamEngine(private val context: Context) {
 
         sessionHandle = sessionRes.handle
         activeSessionLang = sessionRes.resolvedLang
+        DiagnosticLogRepository.log(
+            "ASR",
+            "Started streaming session (lang=${sessionRes.resolvedLang}, beam=${prefs.beamWidth}, lowCpu=${prefs.lowCpuMode})"
+        )
 
-        // Snapshot recent buffered audio: only perform multi-second backfill when a model took >1.5s to obtain/load.
         liveAudioQueue.clear()
         val rawSnapshot: FloatArray = synchronized(CaptureRepository.ringBuffer16k) {
             acceptLiveAudio = true
@@ -265,7 +304,6 @@ class AsrStreamEngine(private val context: Context) {
             rawSnapshot.size > MAX_BACKFILL_SAMPLES ->
                 rawSnapshot.copyOfRange(rawSnapshot.size - MAX_BACKFILL_SAMPLES, rawSnapshot.size)
             rawSnapshot.size in (LIVE_PUSH_SAMPLES until INITIAL_LOAD_ONLY_SKIP_SAMPLES) ->
-                // Normal startup model-load jitter (<1.0s): keep at most last 0.6s so live audio starts cleanly.
                 rawSnapshot.copyOfRange((rawSnapshot.size - 9_600).coerceAtLeast(0), rawSnapshot.size)
             else -> rawSnapshot
         }
@@ -309,6 +347,7 @@ class AsrStreamEngine(private val context: Context) {
         if (res.ok) {
             applyEvents(res.events, fromFinish = false)
         } else if (res.errorMessage != null) {
+            DiagnosticLogRepository.log("ASR", "Push error: ${res.errorMessage}", isError = true)
             CaptureRepository.updateCaptionState(
                 CaptureRepository.state.value.captionState.copy(asrError = res.errorMessage)
             )
@@ -327,6 +366,11 @@ class AsrStreamEngine(private val context: Context) {
                 applyEvents(finishRes.events, fromFinish = true)
             }
             destroySessionOnly()
+            if (committedWords.isNotEmpty()) {
+                timelineOffsetSec = (committedWords.last().endSec + 0.25f).coerceAtLeast(timelineOffsetSec)
+                subSessionWordStartIndex = committedWords.size
+            }
+            persistTranscript(force = false)
         } else {
             pending.clear()
         }
@@ -344,18 +388,20 @@ class AsrStreamEngine(private val context: Context) {
             when (ev) {
                 is AsrStreamEvent.Commit -> {
                     if (ev.words.isNotEmpty()) {
-                        committedWords.addAll(ev.words)
-                        CaptionWordFormatter.appendWords(fullTranscriptBuilder, ev.words)
+                        committedWords.addAll(offsetWords(ev.words))
+                        rebuildFullTranscript()
                         commitEventCount++
                         committedChanged = true
                         sawUpdate = true
                     }
                 }
                 is AsrStreamEvent.Replace -> {
-                    committedWords.clear()
-                    committedWords.addAll(ev.words)
-                    fullTranscriptBuilder.clear()
-                    CaptionWordFormatter.appendWords(fullTranscriptBuilder, ev.words)
+                    // Replace applies only to the current sub-session's committed words (preserving paused earlier segments).
+                    while (committedWords.size > subSessionWordStartIndex) {
+                        committedWords.removeAt(committedWords.lastIndex)
+                    }
+                    committedWords.addAll(offsetWords(ev.words))
+                    rebuildFullTranscript()
                     commitEventCount++
                     committedChanged = true
                     sawUpdate = true
@@ -397,6 +443,51 @@ class AsrStreamEngine(private val context: Context) {
                 lastCaptionUpdateMs = System.currentTimeMillis(),
                 asrError = null
             )
+        )
+
+        if (committedChanged) {
+            persistTranscript(force = false)
+        }
+    }
+
+    private fun offsetWords(words: List<AsrWord>): List<AsrWord> {
+        if (timelineOffsetSec <= 0f) return words
+        return words.map { w ->
+            w.copy(
+                startSec = w.startSec + timelineOffsetSec,
+                endSec = w.endSec + timelineOffsetSec
+            )
+        }
+    }
+
+    private fun rebuildFullTranscript() {
+        fullTranscriptBuilder.clear()
+        CaptionWordFormatter.appendWords(fullTranscriptBuilder, committedWords)
+    }
+
+    private fun persistTranscript(force: Boolean) {
+        val text = fullTranscriptBuilder.toString().trim()
+        if (text.isEmpty() || committedWords.isEmpty()) return
+        val capture = CaptureRepository.state.value
+        val sourceLabel = if (capture.activeSourceMode == CaptureSourceMode.MICROPHONE_FALLBACK) {
+            "Microphone fallback"
+        } else {
+            "Internal playback"
+        }
+        val lang = activeSessionLang
+            ?: capture.captionState.activeAsrLanguage
+            ?: capture.languageState.languageCode
+            ?: "en"
+
+        TranscriptRepository.saveOrUpdateSessionAsync(
+            context = context,
+            id = transcriptSessionId,
+            createdAtMs = transcriptCreatedAtMs,
+            languageCode = lang,
+            sourceMode = sourceLabel,
+            fullText = text,
+            words = committedWords,
+            forceEvenIfDisabled = force
         )
     }
 

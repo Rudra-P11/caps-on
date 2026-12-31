@@ -28,6 +28,7 @@ import android.os.Process
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.capson.app.MainActivity
+import com.capson.app.diagnostics.DiagnosticLogRepository
 import com.capson.app.models.CoreModelAssets
 import com.capson.app.nativebridge.TinyAsrNative
 import kotlin.concurrent.thread
@@ -155,6 +156,7 @@ class CaptureService : Service() {
         mediaProjection = projection
         projectionCallback = callback
         activeSourceMode = CaptureSourceMode.INTERNAL_PLAYBACK
+        DiagnosticLogRepository.log("Capture", "Internal audio capture started (MediaProjection active)")
 
         registerPlaybackMonitor()
         ensureLanguageCoordinatorStarted()
@@ -171,6 +173,7 @@ class CaptureService : Service() {
         releaseProjection()
         unregisterPlaybackMonitor()
         activeSourceMode = CaptureSourceMode.MICROPHONE_FALLBACK
+        DiagnosticLogRepository.log("Capture", "Microphone fallback capture started")
         ensureLanguageCoordinatorStarted()
         startCaptureWorker()
         updateNotification(CaptureStatus.CAPTURING)
@@ -184,6 +187,7 @@ class CaptureService : Service() {
             stopAllCaptureAndSelf(null)
             return
         }
+        DiagnosticLogRepository.log("Capture", "Capture paused (projectionKept=$hasProjection)")
         CaptureRepository.setPaused(hasProjection, activeSourceMode)
         updateNotification(CaptureStatus.PAUSED)
     }
@@ -225,7 +229,10 @@ class CaptureService : Service() {
 
     private fun ensureLanguageCoordinatorStarted() {
         if (asrEngine == null) {
-            asrEngine = AsrStreamEngine(applicationContext).also { it.start() }
+            asrEngine = AsrStreamEngine(applicationContext).also { engine ->
+                engine.start()
+                CaptureRepository.onSaveTranscriptRequested = { engine.saveTranscriptSnapshotNow() }
+            }
         }
         if (languageCoordinator == null) {
             languageCoordinator = LanguageSessionCoordinator(
@@ -241,6 +248,12 @@ class CaptureService : Service() {
     }
 
     private fun stopAllCaptureAndSelf(errorMessage: String?) {
+        if (errorMessage != null) {
+            DiagnosticLogRepository.log("Capture", "Capture stopped with error: $errorMessage", isError = true)
+        } else {
+            DiagnosticLogRepository.log("Capture", "Capture stopped cleanly")
+        }
+        CaptureRepository.onSaveTranscriptRequested = null
         teardownWorker()
         languageCoordinator?.destroy()
         languageCoordinator = null
@@ -364,6 +377,11 @@ class CaptureService : Service() {
 
                     if (blockedSuspected != lastNotifiedBlocked) {
                         lastNotifiedBlocked = blockedSuspected
+                        DiagnosticLogRepository.log(
+                            "Capture",
+                            if (blockedSuspected) "Playback silence detected (DRM or blocked app)" else "Audio signal resumed",
+                            isError = blockedSuspected
+                        )
                         mainHandler.post {
                             if (workerRunning) {
                                 updateNotification(

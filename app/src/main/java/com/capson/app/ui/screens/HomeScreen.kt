@@ -231,8 +231,8 @@ fun HomeScreen(
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = "Offline on-device live captions powered by TinyASR & TinyLID. " +
-                            "Milestones 5 & 6 add real-time streaming speech recognition with buffer backfill, " +
-                            "1-tap language model downloads, and full subtitle & floating button customization.",
+                            "Provides real-time audio capture, automatic language detection, customizable floating subtitles, " +
+                            "local transcript history, and timestamped .srt export.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )

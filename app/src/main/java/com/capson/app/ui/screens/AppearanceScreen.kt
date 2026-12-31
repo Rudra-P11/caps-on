@@ -140,6 +140,20 @@ fun AppearanceScreen() {
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             OutlinedButton(
+                                onClick = {
+                                    OverlayRepository.updateCaptionStyle(context) {
+                                        it.copy(
+                                            autoLineWrap = false,
+                                            maxLines = 1,
+                                            paddingHorizontalDp = 16,
+                                            paddingVerticalDp = 8
+                                        )
+                                    }
+                                }
+                            ) {
+                                Text("Single-Line (3–5 words)")
+                            }
+                            OutlinedButton(
                                 onClick = { OverlayRepository.resetToCinematicDefaults(context) }
                             ) {
                                 Text("Cinematic Default")
@@ -539,25 +553,56 @@ fun AppearanceScreen() {
                             }
                         )
 
+                        Text("Display Lines", style = MaterialTheme.typography.labelMedium)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = !style.autoLineWrap || style.maxLines == 1,
+                                onClick = {
+                                    OverlayRepository.updateCaptionStyle(context) {
+                                        it.copy(autoLineWrap = false, maxLines = 1)
+                                    }
+                                },
+                                label = { Text("1 Line (3–5 words)") }
+                            )
+                            listOf(2, 3, 4).forEach { count ->
+                                FilterChip(
+                                    selected = style.autoLineWrap && style.maxLines == count,
+                                    onClick = {
+                                        OverlayRepository.updateCaptionStyle(context) {
+                                            it.copy(autoLineWrap = true, maxLines = count)
+                                        }
+                                    },
+                                    label = { Text("$count Lines") }
+                                )
+                            }
+                        }
+
                         StyleToggleRow(
-                            title = "Automatic Line Wrapping",
-                            checked = style.autoLineWrap,
+                            title = "Multi-line Automatic Wrapping",
+                            checked = style.autoLineWrap && style.maxLines > 1,
                             onCheckedChange = { checked ->
                                 OverlayRepository.updateCaptionStyle(context) {
-                                    it.copy(autoLineWrap = checked)
+                                    if (checked) {
+                                        it.copy(
+                                            autoLineWrap = true,
+                                            maxLines = if (it.maxLines <= 1) 2 else it.maxLines
+                                        )
+                                    } else {
+                                        it.copy(autoLineWrap = false, maxLines = 1)
+                                    }
                                 }
                             }
                         )
 
-                        if (style.autoLineWrap) {
+                        if (style.autoLineWrap && style.maxLines > 1) {
                             LabeledSlider(
                                 label = "Max Displayed Lines: ${style.maxLines}",
                                 value = style.maxLines.toFloat(),
-                                range = 1f..6f,
-                                steps = 4,
+                                range = 2f..6f,
+                                steps = 3,
                                 onValueChange = { v ->
                                     OverlayRepository.updateCaptionStyle(context) {
-                                        it.copy(maxLines = v.roundToInt().coerceIn(1, 6))
+                                        it.copy(maxLines = v.roundToInt().coerceIn(2, 6))
                                     }
                                 }
                             )

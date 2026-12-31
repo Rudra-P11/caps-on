@@ -471,13 +471,21 @@ class SubtitleOverlayView(
             else -> ""
         }
 
-        val displayText = if (style.autoLineWrap && styledText.isNotEmpty()) {
-            fitToMaxLines(
-                text = styledText,
-                maxLines = style.maxLines.coerceIn(1, 6),
-                contentWidthPx = contentWidthPx,
-                style = style
-            )
+        val useSingleLineFlow = !style.autoLineWrap || style.maxLines <= 1
+        val displayText = if (styledText.isNotEmpty()) {
+            if (useSingleLineFlow) {
+                fitSingleLineWords(
+                    text = styledText,
+                    contentWidthPx = contentWidthPx
+                )
+            } else {
+                fitToMaxLines(
+                    text = styledText,
+                    maxLines = style.maxLines.coerceIn(2, 6),
+                    contentWidthPx = contentWidthPx,
+                    style = style
+                )
+            }
         } else {
             styledText
         }
@@ -485,6 +493,43 @@ class SubtitleOverlayView(
         if (!TextUtils.equals(subtitleCard.text, displayText)) {
             subtitleCard.text = displayText
         }
+    }
+
+    private fun fitSingleLineWords(
+        text: CharSequence,
+        contentWidthPx: Int
+    ): CharSequence {
+        if (text.isEmpty() || contentWidthPx <= 0) return text
+        // Normalize line breaks to single spaces so 1-line flow scrolls horizontally without line breaks.
+        val normalized = if (text.indexOf('\n') >= 0) {
+            val sb = SpannableStringBuilder(text)
+            for (i in 0 until sb.length) {
+                if (sb[i] == '\n') sb.replace(i, i + 1, " ")
+            }
+            sb
+        } else {
+            text
+        }
+        val paint = subtitleCard.paint
+        if (paint.measureText(normalized, 0, normalized.length) <= contentWidthPx) {
+            return normalized
+        }
+        var start = 0
+        while (start < normalized.length) {
+            while (start < normalized.length && normalized[start] == ' ') {
+                start++
+            }
+            if (start >= normalized.length) break
+            if (paint.measureText(normalized, start, normalized.length) <= contentWidthPx) {
+                return normalized.subSequence(start, normalized.length)
+            }
+            val nextSpace = normalized.indexOf(' ', startIndex = start)
+            if (nextSpace == -1 || nextSpace >= normalized.length - 1) {
+                return normalized.subSequence(start, normalized.length)
+            }
+            start = nextSpace + 1
+        }
+        return normalized
     }
 
     private fun fitToMaxLines(
@@ -547,9 +592,9 @@ class SubtitleOverlayView(
             CaptionTextAlign.RIGHT -> Gravity.END
         }
 
-        if (style.autoLineWrap) {
+        if (style.autoLineWrap && style.maxLines > 1) {
             subtitleCard.isSingleLine = false
-            subtitleCard.maxLines = style.maxLines.coerceIn(1, 6)
+            subtitleCard.maxLines = style.maxLines.coerceIn(2, 6)
             subtitleCard.ellipsize = null
         } else {
             subtitleCard.isSingleLine = true
