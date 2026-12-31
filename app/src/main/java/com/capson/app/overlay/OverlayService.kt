@@ -448,6 +448,10 @@ class OverlayService : Service() {
                 OverlayRepository.closeQuickMenu()
                 CaptureService.stop(this)
             },
+            onRedetectLanguage = {
+                OverlayRepository.closeQuickMenu()
+                CaptureRepository.enableAutoDetectAndApply(this)
+            },
             onTogglePreview = {
                 OverlayRepository.setPreviewTextVisible(this, !latestOverlayState.isPreviewTextVisible)
                 OverlayRepository.closeQuickMenu()

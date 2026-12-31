@@ -28,7 +28,9 @@ import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -68,10 +70,13 @@ import com.capson.app.audio.CaptureService
 import com.capson.app.audio.CaptureSourceMode
 import com.capson.app.audio.CaptureState
 import com.capson.app.audio.CaptureStatus
+import com.capson.app.audio.LanguagePhase
 import com.capson.app.models.CoreModelAssets
 import com.capson.app.models.DeviceCompatibility
 import com.capson.app.models.DeviceCompatibilitySnapshot
 import com.capson.app.models.MilestoneRegistry
+import com.capson.app.models.ModelDownloadManager
+import com.capson.app.models.ModelManagerState
 import com.capson.app.nativebridge.CoreAssetSelfTestResult
 import com.capson.app.nativebridge.EngineInfo
 import com.capson.app.nativebridge.TinyAsrNative
@@ -96,10 +101,14 @@ fun HomeScreen(
     LaunchedEffect(Unit) {
         OverlayRepository.ensureLoaded(context)
         CaptureRepository.ensureLoaded(context)
+        ModelDownloadManager.ensureInitialized(context)
     }
 
     val overlayState by OverlayRepository.state.collectAsStateWithLifecycle()
     val captureState by CaptureRepository.state.collectAsStateWithLifecycle()
+    val modelState by ModelDownloadManager.state.collectAsStateWithLifecycle()
+
+    var showLanguageSelector by remember { mutableStateOf(false) }
     var deviceSnapshot by remember { mutableStateOf(DeviceCompatibility.inspect(context)) }
     val engineInfoResult = remember { TinyAsrNative.getEngineInfo() }
     var isTestingEngine by remember { mutableStateOf(false) }
@@ -123,10 +132,22 @@ fun HomeScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 deviceSnapshot = DeviceCompatibility.inspect(context)
+                ModelDownloadManager.refreshInstalledState(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    if (showLanguageSelector) {
+        LanguageSelectorDialog(
+            autoDetectEnabled = modelState.autoLanguageDetect,
+            currentLanguageCode = modelState.manualLanguageCode,
+            installedPackFileNames = modelState.installedFileNames,
+            onSelectAutoDetect = { CaptureRepository.enableAutoDetectAndApply(context) },
+            onSelectManualLanguage = { code -> CaptureRepository.setManualLanguageAndApply(context, code) },
+            onDismiss = { showLanguageSelector = false }
+        )
     }
 
     fun runSelfTest() {
@@ -198,8 +219,8 @@ fun HomeScreen(
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = "Offline on-device live captions powered by TinyASR & TinyLID. " +
-                            "Milestone 3 adds real-time MediaProjection internal audio capture, " +
-                            "16 kHz resampling, live Silero VAD speech detection, and DRM/blocked silence detection.",
+                            "Milestone 4 adds the Hugging Face model downloader, TinyLID automatic language identification, " +
+                            "smart pack reuse, and 10–15s buffered audio tracking.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
@@ -210,6 +231,7 @@ fun HomeScreen(
         item {
             AudioCaptureCard(
                 captureState = captureState,
+                modelState = modelState,
                 deviceSnapshot = deviceSnapshot,
                 onRequestAudioPermission = {
                     recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -217,7 +239,9 @@ fun HomeScreen(
                 onStartCapture = { CaptureService.startRequestedMode(context) },
                 onPauseCapture = { CaptureService.pause(context) },
                 onResumeCapture = { CaptureService.resume(context) },
-                onStopCapture = { CaptureService.stop(context) }
+                onStopCapture = { CaptureService.stop(context) },
+                onOpenLanguageSelector = { showLanguageSelector = true },
+                onRedetectLanguage = { CaptureRepository.enableAutoDetectAndApply(context) }
             )
         }
 
@@ -330,13 +354,17 @@ fun HomeScreen(
 @Composable
 private fun AudioCaptureCard(
     captureState: CaptureState,
+    modelState: ModelManagerState,
     deviceSnapshot: DeviceCompatibilitySnapshot,
     onRequestAudioPermission: () -> Unit,
     onStartCapture: () -> Unit,
     onPauseCapture: () -> Unit,
     onResumeCapture: () -> Unit,
-    onStopCapture: () -> Unit
+    onStopCapture: () -> Unit,
+    onOpenLanguageSelector: () -> Unit,
+    onRedetectLanguage: () -> Unit
 ) {
+    val langState = captureState.languageState
     Card(
         colors = CardDefaults.cardColors(
             containerColor = if (captureState.isBlockedOrDrmSuspected) {
@@ -359,7 +387,7 @@ private fun AudioCaptureCard(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Internal Audio Capture & Live VAD",
+                    text = "Audio Capture & Language ID",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -375,18 +403,22 @@ private fun AudioCaptureCard(
                 }
             )
 
-            if (captureState.isBlockedOrDrmSuspected) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "The active player appears to restrict internal capture or use DRM (Android is returning silent PCM). " +
-                        "You can optionally enable Microphone Fallback in Settings if audio is playing aloud over speakers.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer
-                )
-            }
+            Spacer(modifier = Modifier.height(8.dp))
+            StatusRow(
+                label = "Language Mode",
+                value = if (modelState.autoLanguageDetect) {
+                    "Auto-detect (TinyLID)"
+                } else {
+                    "Manual: ${MilestoneRegistry.displayNameForLanguage(modelState.manualLanguageCode)}"
+                }
+            )
+            StatusRow(
+                label = "Installed Packs",
+                value = "${modelState.installedPacks.size} downloaded (${formatMb(modelState.installedPacksBytes)})"
+            )
 
             if (captureState.isRunning) {
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 val sourceLabel = if (captureState.activeSourceMode == CaptureSourceMode.MICROPHONE_FALLBACK) {
                     "Microphone fallback"
                 } else {
@@ -401,6 +433,31 @@ private fun AudioCaptureCard(
                     "15s Ring Buffer",
                     String.format(Locale.US, "%.1f / 15.0 s cached in RAM", captureState.bufferedSeconds)
                 )
+
+                StatusRow(
+                    label = "Detected Language",
+                    value = langState.statusDetail,
+                    isPositive = when (langState.phase) {
+                        LanguagePhase.MODEL_READY -> true
+                        LanguagePhase.MODEL_MISSING -> false
+                        else -> null
+                    }
+                )
+
+                if (langState.topCandidates.isNotEmpty()) {
+                    val topStr = langState.topCandidates.joinToString(" • ") {
+                        "${MilestoneRegistry.displayNameForLanguage(it.lang)} ${(it.probability * 100).toInt()}%"
+                    }
+                    StatusRow("TinyLID Top Match", topStr)
+                }
+
+                if (langState.phase == LanguagePhase.DOWNLOADING_MODEL) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    LinearProgressIndicator(
+                        progress = { langState.downloadProgress.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
@@ -426,6 +483,16 @@ private fun AudioCaptureCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 4.dp)
+                )
+            }
+
+            if (captureState.isBlockedOrDrmSuspected) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "The active player appears to restrict internal capture or use DRM (Android is returning silent PCM). " +
+                        "You can optionally enable Microphone Fallback in Settings if audio is playing aloud over speakers.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer
                 )
             }
 
@@ -510,9 +577,36 @@ private fun AudioCaptureCard(
                     }
                 }
             }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onOpenLanguageSelector) {
+                    Icon(
+                        imageVector = Icons.Rounded.Translate,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Change Language")
+                }
+                if (captureState.isRunning) {
+                    OutlinedButton(onClick = onRedetectLanguage) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Re-detect")
+                    }
+                }
+            }
         }
     }
 }
+
+private fun formatMb(bytes: Long): String =
+    String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

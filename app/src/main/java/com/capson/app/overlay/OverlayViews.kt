@@ -16,6 +16,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.capson.app.audio.CaptureState
 import com.capson.app.audio.CaptureStatus
+import com.capson.app.audio.LanguagePhase
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -144,6 +145,7 @@ class QuickControlPanelView(
     context: Context,
     private val onStartOrTogglePauseCapture: () -> Unit,
     private val onStopCapture: () -> Unit,
+    private val onRedetectLanguage: () -> Unit,
     private val onTogglePreview: () -> Unit,
     private val onToggleCaptions: () -> Unit,
     private val onToggleReposition: () -> Unit,
@@ -156,6 +158,7 @@ class QuickControlPanelView(
     private val subtitleLabel: TextView
     private val capturePrimaryButton: TextView
     private val captureStopButton: TextView
+    private val redetectLanguageButton: TextView
     private val previewButton: TextView
     private val captionsButton: TextView
     private val repositionButton: TextView
@@ -206,12 +209,14 @@ class QuickControlPanelView(
 
         capturePrimaryButton = createMenuItem("Start Audio Capture", onStartOrTogglePauseCapture, Color.parseColor("#93C5FD"))
         captureStopButton = createMenuItem("Stop Audio Capture", onStopCapture, Color.parseColor("#FDE68A"))
+        redetectLanguageButton = createMenuItem("Re-detect Language (TinyLID)", onRedetectLanguage, Color.parseColor("#A7F3D0"))
         previewButton = createMenuItem("", onTogglePreview)
         captionsButton = createMenuItem("", onToggleCaptions)
         repositionButton = createMenuItem("", onToggleReposition)
 
         addView(capturePrimaryButton)
         addView(captureStopButton)
+        addView(redetectLanguageButton)
         addView(previewButton)
         addView(captionsButton)
         addView(repositionButton)
@@ -265,6 +270,7 @@ class QuickControlPanelView(
                 }
         }
         captureStopButton.visibility = if (captureState.isRunning) View.VISIBLE else View.GONE
+        redetectLanguageButton.visibility = if (captureState.isRunning) View.VISIBLE else View.GONE
         previewButton.visibility = if (captureState.isRunning) View.GONE else View.VISIBLE
 
         previewButton.text = if (state.isPreviewTextVisible) "Hide Sample Preview" else "Show Sample Preview"
@@ -375,11 +381,18 @@ class SubtitleOverlayView(
         }
 
         subtitleCard.maxWidth = maxCardWidthPx.coerceAtLeast(context.dp(180))
+        val lang = captureState.languageState
         subtitleCard.text = when {
             captureState.status == CaptureStatus.BLOCKED_OR_SILENT ->
                 "Audio capture blocked by active app or DRM (silence received)"
             captureState.status == CaptureStatus.PAUSED ->
                 "Capture paused • Permission kept alive (tap Resume)"
+            captureState.status == CaptureStatus.CAPTURING && lang.phase == LanguagePhase.DOWNLOADING_MODEL ->
+                "${lang.statusDetail}\nCaptions will begin as soon as the model is ready."
+            captureState.status == CaptureStatus.CAPTURING && lang.phase == LanguagePhase.MODEL_READY ->
+                "${lang.statusDetail}\nLive streaming transcription activates in Milestone 5."
+            captureState.status == CaptureStatus.CAPTURING && lang.phase != LanguagePhase.IDLE ->
+                lang.statusDetail
             captureState.status == CaptureStatus.CAPTURING ->
                 "${captureState.statusMessage} • Live transcription arrives in M5"
             captureState.status == CaptureStatus.REQUESTING_CONSENT ->

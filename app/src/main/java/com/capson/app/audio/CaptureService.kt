@@ -41,6 +41,7 @@ class CaptureService : Service() {
     private var mediaProjection: MediaProjection? = null
     private var projectionCallback: MediaProjection.Callback? = null
     private var playbackCallback: AudioManager.AudioPlaybackCallback? = null
+    private var languageCoordinator: LanguageSessionCoordinator? = null
     private var activeSourceMode = CaptureSourceMode.INTERNAL_PLAYBACK
 
     @Volatile
@@ -97,6 +98,8 @@ class CaptureService : Service() {
 
     override fun onDestroy() {
         teardownWorker()
+        languageCoordinator?.destroy()
+        languageCoordinator = null
         releaseProjection()
         unregisterPlaybackMonitor()
         if (CaptureRepository.state.value.isRunning) {
@@ -151,6 +154,7 @@ class CaptureService : Service() {
         activeSourceMode = CaptureSourceMode.INTERNAL_PLAYBACK
 
         registerPlaybackMonitor()
+        ensureLanguageCoordinatorStarted()
         startCaptureWorker()
         updateNotification(CaptureStatus.CAPTURING)
     }
@@ -164,6 +168,7 @@ class CaptureService : Service() {
         releaseProjection()
         unregisterPlaybackMonitor()
         activeSourceMode = CaptureSourceMode.MICROPHONE_FALLBACK
+        ensureLanguageCoordinatorStarted()
         startCaptureWorker()
         updateNotification(CaptureStatus.CAPTURING)
     }
@@ -210,8 +215,18 @@ class CaptureService : Service() {
         updateNotification(CaptureStatus.CAPTURING)
     }
 
+    private fun ensureLanguageCoordinatorStarted() {
+        if (languageCoordinator == null) {
+            languageCoordinator = LanguageSessionCoordinator(applicationContext).also {
+                it.start()
+            }
+        }
+    }
+
     private fun stopAllCaptureAndSelf(errorMessage: String?) {
         teardownWorker()
+        languageCoordinator?.destroy()
+        languageCoordinator = null
         releaseProjection()
         unregisterPlaybackMonitor()
         CaptureRepository.setIdle(errorMessage)
@@ -311,6 +326,7 @@ class CaptureService : Service() {
                     val chunkRms = sqrt((sumSq / samples16k.size).toFloat()).coerceIn(0f, 1f)
                     smoothedRms = (smoothedRms * 0.65f) + (chunkRms * 0.35f)
                     val nonSilent = peak >= 1e-4f
+                    languageCoordinator?.onSpeechAudioChunk(lastVadProb, samples16k.size)
 
                     val isDeviceMediaActive =
                         activeSourceMode == CaptureSourceMode.INTERNAL_PLAYBACK &&

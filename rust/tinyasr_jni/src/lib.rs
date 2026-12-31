@@ -1,10 +1,11 @@
 use jni::objects::{JClass, JFloatArray, JString};
-use jni::sys::{jfloat, jlong, jstring};
+use jni::sys::{jfloat, jint, jlong, jstring};
 use jni::JNIEnv;
 use std::path::Path;
 use std::time::Instant;
 
 const VAD_CHUNK_SAMPLES: usize = 512;
+const MIN_LID_SPEECH_SAMPLES: usize = 8_000; // 0.5 s of active speech at 16 kHz
 
 struct VadHolder {
     vad: tinyasr::Vad,
@@ -212,4 +213,175 @@ pub extern "system" fn Java_com_capson_app_nativebridge_TinyAsrNative_nativeVadD
     unsafe {
         drop(Box::from_raw(handle as *mut VadHolder));
     }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_capson_app_nativebridge_TinyAsrNative_nativeLidCreate(
+    mut env: JNIEnv,
+    _class: JClass,
+    lid_path: JString,
+    vad_path: JString,
+    threads: jint,
+) -> jlong {
+    let Ok(lid_p) = get_rust_string(&mut env, &lid_path) else {
+        return 0;
+    };
+    let Ok(vad_p) = get_rust_string(&mut env, &vad_path) else {
+        return 0;
+    };
+    let Ok(vad_bytes) = std::fs::read(Path::new(&vad_p)) else {
+        return 0;
+    };
+    let Ok(mut model) = tinyasr::lid::Model::from_file(Path::new(&lid_p)) else {
+        return 0;
+    };
+    if model.set_vad(&vad_bytes).is_err() {
+        return 0;
+    }
+    model.set_threads((threads as usize).clamp(1, 4));
+    Box::into_raw(Box::new(model)) as jlong
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_capson_app_nativebridge_TinyAsrNative_nativeLidDetect(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    audio_16k: JFloatArray,
+    candidates_csv: JString,
+) -> jstring {
+    let outcome = (|| -> Result<String, String> {
+        if handle == 0 {
+            return Err("TinyLID model is not initialized".to_string());
+        }
+        let len = env
+            .get_array_length(&audio_16k)
+            .map_err(|e| format!("Failed to inspect audio array: {e}"))? as usize;
+        if len == 0 {
+            return Ok("{\"ok\":false,\"noSpeech\":true,\"speechSamples\":0}".to_string());
+        }
+        let mut audio = vec![0.0f32; len];
+        env.get_float_array_region(&audio_16k, 0, &mut audio)
+            .map_err(|e| format!("Failed to read audio samples: {e}"))?;
+        let csv = get_rust_string(&mut env, &candidates_csv)?;
+
+        let model = unsafe { &*(handle as *const tinyasr::lid::Model) };
+        let speech = model.speech(&audio);
+        let speech_len = speech.as_ref().map_or(audio.len(), |s| s.len());
+        if speech_len < MIN_LID_SPEECH_SAMPLES {
+            return Ok(format!(
+                "{{\"ok\":false,\"noSpeech\":true,\"speechSamples\":{speech_len}}}"
+            ));
+        }
+
+        let candidates: Vec<&str> = csv
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        let speech_slice = speech.as_deref().unwrap_or(&audio);
+        let started = Instant::now();
+        let detected = model.detect(&audio, &candidates);
+        let raw_probs = model.predict_parallel(speech_slice, tinyasr::lid::Mode::Fast);
+        let restricted = if candidates.is_empty() {
+            raw_probs
+        } else {
+            model.restrict(&raw_probs, &candidates)
+        };
+        let top = model.top(&restricted, 3);
+        let elapsed_ms = started.elapsed().as_millis();
+
+        let Some((lang, confidence)) = detected else {
+            return Ok(format!(
+                "{{\"ok\":false,\"noSpeech\":true,\"speechSamples\":{speech_len}}}"
+            ));
+        };
+
+        let mut top_json = String::from("[");
+        for (idx, (t_lang, t_prob)) in top.iter().enumerate() {
+            if idx > 0 {
+                top_json.push(',');
+            }
+            top_json.push_str(&format!(
+                "{{\"lang\":\"{}\",\"p\":{:.4}}}",
+                escape_json(t_lang),
+                t_prob
+            ));
+        }
+        top_json.push(']');
+
+        Ok(format!(
+            "{{\"ok\":true,\"noSpeech\":false,\"language\":\"{}\",\"confidence\":{:.4},\"speechSamples\":{},\"elapsedMs\":{},\"top\":{}}}",
+            escape_json(&lang),
+            confidence,
+            speech_len,
+            elapsed_ms,
+            top_json
+        ))
+    })();
+
+    let json = match outcome {
+        Ok(s) => s,
+        Err(e) => format!(
+            "{{\"ok\":false,\"noSpeech\":false,\"error\":\"{}\"}}",
+            escape_json(&e)
+        ),
+    };
+    to_jstring(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_capson_app_nativebridge_TinyAsrNative_nativeLidDestroy(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) {
+    if handle == 0 {
+        return;
+    }
+    unsafe {
+        drop(Box::from_raw(handle as *mut tinyasr::lid::Model));
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_capson_app_nativebridge_TinyAsrNative_nativeInspectAsrPack(
+    mut env: JNIEnv,
+    _class: JClass,
+    tzf_path: JString,
+    vad_path: JString,
+) -> jstring {
+    let outcome = (|| -> Result<String, String> {
+        let tzf = get_rust_string(&mut env, &tzf_path)?;
+        let vad = get_rust_string(&mut env, &vad_path)?;
+        let started = Instant::now();
+        let models = tinyasr::Models::load_file(Path::new(&tzf), Path::new(&vad))
+            .map_err(|e| format!("Invalid TinyASR model pack: {e}"))?;
+        let langs = models.langs();
+        let chunk_ms = models.chunk_ms();
+        let elapsed_ms = started.elapsed().as_millis();
+
+        let mut langs_json = String::from("[");
+        for (i, code) in langs.iter().enumerate() {
+            if i > 0 {
+                langs_json.push(',');
+            }
+            langs_json.push('"');
+            langs_json.push_str(&escape_json(code));
+            langs_json.push('"');
+        }
+        langs_json.push(']');
+
+        Ok(format!(
+            "{{\"ok\":true,\"langs\":{},\"chunkMs\":{},\"elapsedMs\":{}}}",
+            langs_json, chunk_ms, elapsed_ms
+        ))
+    })();
+
+    let json = match outcome {
+        Ok(s) => s,
+        Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&e)),
+    };
+    to_jstring(&mut env, &json)
 }

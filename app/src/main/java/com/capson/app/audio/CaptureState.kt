@@ -1,6 +1,11 @@
 package com.capson.app.audio
 
 import android.content.Context
+import com.capson.app.models.DownloadStage
+import com.capson.app.models.MilestoneRegistry
+import com.capson.app.models.ModelDownloadManager
+import com.capson.app.models.ResolvedPackChoice
+import com.capson.app.nativebridge.LidCandidate
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,6 +25,14 @@ enum class CaptureStatus {
     ERROR
 }
 
+enum class LanguagePhase {
+    IDLE,
+    DETECTING_LANGUAGE,
+    DOWNLOADING_MODEL,
+    MODEL_MISSING,
+    MODEL_READY
+}
+
 data class CaptureSettings(
     val captureMediaUsage: Boolean = true,
     val captureGameUsage: Boolean = true,
@@ -28,6 +41,22 @@ data class CaptureSettings(
 ) {
     val hasAnyPlaybackUsageSelected: Boolean
         get() = captureMediaUsage || captureGameUsage || captureUnknownUsage
+}
+
+data class LanguagePipelineState(
+    val phase: LanguagePhase = LanguagePhase.IDLE,
+    val isAutoDetected: Boolean = true,
+    val languageCode: String? = null,
+    val confidence: Float = 0f,
+    val topCandidates: List<LidCandidate> = emptyList(),
+    val targetPackFileName: String? = null,
+    val reusedExistingPack: Boolean = false,
+    val downloadProgress: Float = 0f,
+    val downloadStage: DownloadStage? = null,
+    val statusDetail: String = "Waiting for capture start"
+) {
+    val displayLanguageName: String
+        get() = languageCode?.let { MilestoneRegistry.displayNameForLanguage(it) } ?: "Detecting..."
 }
 
 data class CaptureState(
@@ -44,7 +73,8 @@ data class CaptureState(
     val bufferedSeconds: Float = 0f,
     val statusMessage: String = "Idle • Ready to capture internal audio",
     val lastError: String? = null,
-    val settings: CaptureSettings = CaptureSettings()
+    val settings: CaptureSettings = CaptureSettings(),
+    val languageState: LanguagePipelineState = LanguagePipelineState()
 ) {
     val isRunning: Boolean
         get() = status == CaptureStatus.CAPTURING ||
@@ -62,6 +92,9 @@ object CaptureRepository {
     @Volatile
     private var initialized = false
 
+    @Volatile
+    var onLanguageConfigChanged: (() -> Unit)? = null
+
     private val _state = MutableStateFlow(CaptureState())
     val state: StateFlow<CaptureState> = _state.asStateFlow()
 
@@ -71,7 +104,9 @@ object CaptureRepository {
         if (initialized) return
         synchronized(this) {
             if (initialized) return
-            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val appCtx = context.applicationContext
+            ModelDownloadManager.ensureInitialized(appCtx)
+            val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val loadedSettings = CaptureSettings(
                 captureMediaUsage = prefs.getBoolean(KEY_MEDIA_USAGE, true),
                 captureGameUsage = prefs.getBoolean(KEY_GAME_USAGE, true),
@@ -96,6 +131,21 @@ object CaptureRepository {
         _state.update { it.copy(settings = updated) }
     }
 
+    fun setManualLanguageAndApply(context: Context, languageCode: String) {
+        ModelDownloadManager.setAutoLanguageDetect(context, false)
+        ModelDownloadManager.setManualLanguage(context, languageCode)
+        onLanguageConfigChanged?.invoke()
+    }
+
+    fun enableAutoDetectAndApply(context: Context) {
+        ModelDownloadManager.setAutoLanguageDetect(context, true)
+        onLanguageConfigChanged?.invoke()
+    }
+
+    fun updateLanguageState(languageState: LanguagePipelineState) {
+        _state.update { it.copy(languageState = languageState) }
+    }
+
     fun setRequestingConsent() {
         _state.update {
             it.copy(
@@ -118,7 +168,8 @@ object CaptureRepository {
                 isBlockedOrDrmSuspected = false,
                 bufferedSeconds = 0f,
                 statusMessage = error ?: "Stopped • No audio capture running",
-                lastError = error
+                lastError = error,
+                languageState = LanguagePipelineState()
             )
         }
     }
@@ -185,5 +236,10 @@ object CaptureRepository {
                 lastError = null
             )
         }
+    }
+
+    fun resolvePackForUi(languageCode: String): ResolvedPackChoice? {
+        val installed = ModelDownloadManager.state.value.installedFileNames
+        return MilestoneRegistry.resolvePackForLanguage(languageCode, installed)
     }
 }
