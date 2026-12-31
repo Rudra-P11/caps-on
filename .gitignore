@@ -1,0 +1,31 @@
+# Local signing artifacts (NEVER commit)
+.signing/
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+
+# Gradle & Android build artifacts
+.gradle/
+build/
+*/build/
+local.properties
+*.apk
+*.aab
+*.ap_
+.cxx/
+.externalNativeBuild/
+
+# Downloaded / compiled JNI & model binaries fetched by CI
+app/src/main/jniLibs/
+app/src/main/assets/models/
+
+# Rust build artifacts
+rust/**/target/
+
+# IDE & OS files
+.idea/
+*.iml
+.DS_Store
+Thumbs.db

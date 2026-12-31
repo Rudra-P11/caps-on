@@ -1,0 +1,170 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build Signed arm64-v8a APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK and NDK
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager | sort -V | tail -n 1)
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager not found under $SDK_ROOT/cmdline-tools" >&2
+            exit 1
+          fi
+
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" >/dev/null
+
+          NDK_DIR=$(ls -d "$SDK_ROOT"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$NDK_DIR" ]; then
+            "$SDKMANAGER" "ndk;27.2.12479018" >/dev/null
+            NDK_DIR="$SDK_ROOT/ndk/27.2.12479018"
+          fi
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "Using NDK at $NDK_DIR"
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Rust dependencies and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust/tinyasr_jni
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Cache core TinyASR pipeline assets
+        id: cache-models
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/assets/models
+          key: core-models-v1-4f4fd094-40237963-cc84c450
+
+      - name: Fetch and verify core TinyASR pipeline assets
+        run: |
+          mkdir -p app/src/main/assets/models
+          BASE_URL="https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models"
+
+          fetch_and_verify() {
+            local remote_name="$1"
+            local local_name="$2"
+            local expected_sha="$3"
+            local dest="app/src/main/assets/models/$local_name"
+
+            if [ -f "$dest" ]; then
+              local existing_sha
+              existing_sha=$(sha256sum "$dest" | awk '{print $1}')
+              if [ "$existing_sha" = "$expected_sha" ]; then
+                echo "Verified cached $local_name ($expected_sha)"
+                return 0
+              fi
+              rm -f "$dest"
+            fi
+
+            echo "Downloading $remote_name -> $local_name"
+            curl -fSL --retry 3 --retry-delay 2 "$BASE_URL/$remote_name" -o "$dest.tmp"
+            local actual_sha
+            actual_sha=$(sha256sum "$dest.tmp" | awk '{print $1}')
+            if [ "$actual_sha" != "$expected_sha" ]; then
+              echo "Checksum mismatch for $remote_name: expected $expected_sha, got $actual_sha" >&2
+              rm -f "$dest.tmp"
+              exit 1
+            fi
+            mv "$dest.tmp" "$dest"
+          }
+
+          fetch_and_verify "silero_vad.onnx.gz" "silero_vad.onnx.dat" "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13"
+          fetch_and_verify "tinylid.bin.gz" "tinylid.bin.dat" "40237963d6012b31ac8a62a3efe887f0a1a1a07ed6dd99bf0b3e48b739029876"
+          fetch_and_verify "tinypar.tpar.gz" "tinypar.tpar.dat" "cc84c450dd4e4fd84932e09f1e4154cced22ce2026a2e949d26ceeca072a4d50"
+
+      - name: Compile Rust JNI library (arm64-v8a)
+        run: |
+          mkdir -p app/src/main/jniLibs
+          cd rust/tinyasr_jni
+          cargo ndk -t arm64-v8a -p 30 -o ../../app/src/main/jniLibs build --release
+          ls -lh ../../app/src/main/jniLibs/arm64-v8a/libtinyasr_jni.so
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+
+      - name: Run Kotlin unit tests
+        run: gradle testDebugUnitTest --no-daemon
+
+      - name: Build and verify signed release APK
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            if [ "${{ github.event_name }}" = "pull_request" ]; then
+              echo "Skipping release signing on pull_request without secrets; building debug APK"
+              gradle assembleDebug --no-daemon
+              exit 0
+            fi
+            echo "Missing ANDROID_KEYSTORE_BASE64 secret!" >&2
+            exit 1
+          fi
+
+          KEYSTORE_FILE="$RUNNER_TEMP/capson-release.p12"
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$KEYSTORE_FILE"
+          export ANDROID_KEYSTORE_PATH="$KEYSTORE_FILE"
+
+          gradle assembleRelease --no-daemon
+
+          APK_IN="app/build/outputs/apk/release/app-release.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK_IN"
+
+          VERSION_NAME=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
+          mkdir -p dist
+          cp "$APK_IN" "dist/CapsOn-v${VERSION_NAME}-arm64-v8a.apk"
+          ls -lh dist/
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/capson-release.p12"
+
+      - name: Upload downloadable APK artifact
+        if: success() && hashFiles('dist/*.apk') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: CapsOn-arm64-v8a-apk
+          path: dist/*.apk
+          retention-days: 90
