@@ -60,6 +60,10 @@ fn push_words_json(out: &mut String, words: &[tinyasr::Word]) {
 }
 
 fn serialize_events_json(events: &[tinyasr::Event]) -> String {
+    serialize_events_json_timed(events, None)
+}
+
+fn serialize_events_json_timed(events: &[tinyasr::Event], elapsed_ms: Option<u128>) -> String {
     let mut out = String::from("{\"ok\":true,\"events\":[");
     for (idx, ev) in events.iter().enumerate() {
         if idx > 0 {
@@ -92,8 +96,97 @@ fn serialize_events_json(events: &[tinyasr::Event]) -> String {
             }
         }
     }
-    out.push_str("]}");
+    if let Some(ms) = elapsed_ms {
+        out.push_str(&format!("],\"elapsedMs\":{}}}", ms));
+    } else {
+        out.push_str("]}");
+    }
     out
+}
+
+#[cfg(any(target_os = "android", target_os = "linux"))]
+fn parse_cpu_list(raw: &str) -> Vec<usize> {
+    let mut cpus = Vec::new();
+    for token in raw.split(|c: char| c == ',' || c.is_whitespace()) {
+        let part = token.trim();
+        if part.is_empty() {
+            continue;
+        }
+        if let Some((start_s, end_s)) = part.split_once('-') {
+            if let (Ok(a), Ok(b)) = (start_s.parse::<usize>(), end_s.parse::<usize>()) {
+                if a <= b && b - a < 256 {
+                    cpus.extend(a..=b);
+                }
+            }
+        } else if let Ok(cpu) = part.parse::<usize>() {
+            cpus.push(cpu);
+        }
+    }
+    cpus
+}
+
+/// Pins the current thread (and consequently tinyasr worker threads spawned from it)
+/// to the fastest uniform cpufreq core cluster on heterogeneous big.LITTLE SoCs.
+#[cfg(any(target_os = "android", target_os = "linux"))]
+fn pin_to_fast_cores() -> Vec<usize> {
+    let Ok(entries) = std::fs::read_dir("/sys/devices/system/cpu/cpufreq") else {
+        return Vec::new();
+    };
+    let mut clusters: Vec<(u64, Vec<usize>)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with("policy") {
+            continue;
+        }
+        let dir = entry.path();
+        let Ok(freq_raw) = std::fs::read_to_string(dir.join("cpuinfo_max_freq")) else {
+            continue;
+        };
+        let Ok(freq_khz) = freq_raw.trim().parse::<u64>() else {
+            continue;
+        };
+        let Ok(cpus_raw) = std::fs::read_to_string(dir.join("related_cpus")) else {
+            continue;
+        };
+        let cpus = parse_cpu_list(&cpus_raw);
+        if !cpus.is_empty() {
+            clusters.push((freq_khz, cpus));
+        }
+    }
+    if clusters.len() < 2 {
+        return Vec::new();
+    }
+    clusters.sort_by(|a, b| b.0.cmp(&a.0));
+    let chosen: Vec<usize> = if clusters[0].1.len() >= 2 {
+        clusters[0].1.clone()
+    } else if clusters[1].1.len() >= 2 {
+        // On 1+3+4 SoCs keep workers inside one fast clock domain so tinyasr's timed spin stays optimal.
+        clusters[1].1.clone()
+    } else {
+        clusters[0].1.clone()
+    };
+    if chosen.is_empty() {
+        return Vec::new();
+    }
+    unsafe {
+        let mut set: libc::cpu_set_t = core::mem::MaybeUninit::zeroed().assume_init();
+        libc::CPU_ZERO(&mut set);
+        for &cpu in &chosen {
+            if cpu < libc::CPU_SETSIZE as usize {
+                libc::CPU_SET(cpu, &mut set);
+            }
+        }
+        let rc = libc::sched_setaffinity(0, core::mem::size_of::<libc::cpu_set_t>(), &set);
+        if rc == 0 {
+            return chosen;
+        }
+    }
+    Vec::new()
+}
+
+#[cfg(not(any(target_os = "android", target_os = "linux")))]
+fn pin_to_fast_cores() -> Vec<usize> {
+    Vec::new()
 }
 
 fn verify_core_assets_impl(
@@ -454,6 +547,8 @@ pub extern "system" fn Java_com_capson_app_nativebridge_TinyAsrNative_nativeAsrL
         let vad = get_rust_string(&mut env, &vad_path)?;
         let para = get_rust_string(&mut env, &para_path)?;
 
+        let pinned = pin_to_fast_cores();
+
         let started = Instant::now();
         let mut models = tinyasr::Models::load_file(Path::new(&tzf), Path::new(&vad))
             .map_err(|e| format!("Models::load_file error: {e}"))?;
@@ -463,7 +558,13 @@ pub extern "system" fn Java_com_capson_app_nativebridge_TinyAsrNative_nativeAsrL
         } else {
             false
         };
-        models.set_threads((threads as usize).clamp(1, 4));
+        let requested_threads = (threads as usize).clamp(1, 4);
+        let effective_threads = if pinned.is_empty() {
+            requested_threads
+        } else {
+            requested_threads.min(pinned.len().max(1))
+        };
+        models.set_threads(effective_threads);
 
         let langs: Vec<String> = models.langs().iter().map(|s| (*s).to_string()).collect();
         let chunk_ms = models.chunk_ms();
@@ -572,9 +673,11 @@ pub extern "system" fn Java_com_capson_app_nativebridge_TinyAsrNative_nativeAsrS
         env.get_float_array_region(&pcm_16k, 0, &mut pcm)
             .map_err(|e| format!("Failed to copy PCM samples: {e}"))?;
 
+        let started = Instant::now();
         let session = unsafe { &mut *(session_handle as *mut tinyasr::Session<'static>) };
         let events = session.push(&pcm);
-        Ok(serialize_events_json(&events))
+        let elapsed_ms = started.elapsed().as_millis();
+        Ok(serialize_events_json_timed(&events, Some(elapsed_ms)))
     })();
 
     let json = match outcome {

@@ -518,8 +518,14 @@ private fun AudioCaptureCard(
                                 text = when {
                                     cap.isEngineLoadingModel -> "Loading TinyASR model..."
                                     cap.isBackfillingBuffer -> "Transcribing buffered audio..."
-                                    cap.activeAsrLanguage != null ->
-                                        "Live Captions (${MilestoneRegistry.displayNameForLanguage(cap.activeAsrLanguage)} • ${cap.committedWordCount} words)"
+                                    cap.activeAsrLanguage != null -> {
+                                        val rtfNote = if (cap.lastPushRtf > 0f) {
+                                            String.format(Locale.US, " • %.2fx RT", cap.lastPushRtf)
+                                        } else {
+                                            ""
+                                        }
+                                        "Live Captions (${MilestoneRegistry.displayNameForLanguage(cap.activeAsrLanguage)}$rtfNote • ${cap.partialEventCount} live / ${cap.commitEventCount} final)"
+                                    }
                                     else -> "Live Captions"
                                 },
                                 style = MaterialTheme.typography.labelMedium,

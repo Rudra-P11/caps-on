@@ -678,8 +678,8 @@ fun SettingsScreen(
                     }
 
                     SettingToggleRow(
-                        title = "Low-CPU Battery Saver Mode",
-                        subtitle = "Reduces background re-decode frequency on mid-range/older devices",
+                        title = "Fast Word-Streaming Guard (Low-CPU Re-decode)",
+                        subtitle = "Spaces out heavy full-sentence re-decodes so word-by-word live streaming stays smooth on mid-range phones",
                         checked = asrSettings.lowCpuMode,
                         onCheckedChange = { checked ->
                             AsrPreferencesRepository.update(context) { it.copy(lowCpuMode = checked) }

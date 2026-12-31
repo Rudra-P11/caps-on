@@ -296,8 +296,7 @@ class OverlayService : Service() {
         val availWidth = (metrics.width - (horizMarginPx * 2)).coerceAtLeast(dp(160))
         view.bind(state, captureState, availWidth)
 
-        val estimatedWidth = measureExpectedWidth(view, availWidth)
-        val estimatedHeight = measureExpectedHeight(view, availWidth)
+        val (estimatedWidth, estimatedHeight) = measureExpectedSize(view, availWidth)
 
         val flags = if (state.isRepositionMode) {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -531,8 +530,7 @@ class OverlayService : Service() {
 
         view.bind(state, captureState)
 
-        val panelWidth = measureExpectedWidth(view, metrics.width - dp(24))
-        val panelHeight = measureExpectedHeight(view, metrics.width - dp(24))
+        val (panelWidth, panelHeight) = measureExpectedSize(view, metrics.width - dp(24))
         val bubblePx = dp(state.bubbleSizeDp)
         val bParams = bubbleParams
         val bubbleLeft = bParams?.x ?: (metrics.right - bubblePx - dp(12))
@@ -576,18 +574,11 @@ class OverlayService : Service() {
         }
     }
 
-    private fun measureExpectedWidth(view: View, maxWidthPx: Int): Int {
+    private fun measureExpectedSize(view: View, maxWidthPx: Int): Pair<Int, Int> {
         val wSpec = View.MeasureSpec.makeMeasureSpec(maxWidthPx, View.MeasureSpec.AT_MOST)
         val hSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
         view.measure(wSpec, hSpec)
-        return view.measuredWidth.coerceAtLeast(dp(120))
-    }
-
-    private fun measureExpectedHeight(view: View, maxWidthPx: Int): Int {
-        val wSpec = View.MeasureSpec.makeMeasureSpec(maxWidthPx, View.MeasureSpec.AT_MOST)
-        val hSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
-        view.measure(wSpec, hSpec)
-        return view.measuredHeight.coerceAtLeast(dp(48))
+        return view.measuredWidth.coerceAtLeast(dp(120)) to view.measuredHeight.coerceAtLeast(dp(48))
     }
 
     private fun removeAllViews() {

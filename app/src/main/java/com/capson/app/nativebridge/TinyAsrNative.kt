@@ -82,6 +82,7 @@ sealed interface AsrStreamEvent {
 data class AsrPushResult(
     val ok: Boolean,
     val events: List<AsrStreamEvent> = emptyList(),
+    val elapsedMs: Long = 0L,
     val errorMessage: String? = null
 )
 
@@ -443,7 +444,11 @@ object TinyAsrNative {
                 }
             }
         }
-        return AsrPushResult(ok = true, events = events)
+        return AsrPushResult(
+            ok = true,
+            events = events,
+            elapsedMs = json.optLong("elapsedMs", 0L)
+        )
     }
 
     private fun parseWords(arr: JSONArray?): List<AsrWord> {

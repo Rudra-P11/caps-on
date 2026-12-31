@@ -49,6 +49,9 @@ class AsrStreamEngine(private val context: Context) {
 
     private val committedWords = ArrayList<AsrWord>()
     private val fullTranscriptBuilder = StringBuilder()
+    private var partialEventCount = 0
+    private var commitEventCount = 0
+    private var smoothedRtf = 0f
 
     @Synchronized
     fun start() {
@@ -123,6 +126,9 @@ class AsrStreamEngine(private val context: Context) {
                             destroyModelsOnly()
                             committedWords.clear()
                             fullTranscriptBuilder.clear()
+                            partialEventCount = 0
+                            commitEventCount = 0
+                            smoothedRtf = 0f
                             CaptureRepository.updateCaptionState(LiveCaptionState())
                         }
                         continue
@@ -139,10 +145,19 @@ class AsrStreamEngine(private val context: Context) {
                 }
 
                 if (sessionHandle != 0L) {
+                    // Prevent unbounded queue lag if CPU temporarily spikes behind playback.
+                    while (liveAudioQueue.size > MAX_LIVE_QUEUE_CHUNKS) {
+                        liveAudioQueue.poll()
+                    }
                     val audio = liveAudioQueue.poll(35L, TimeUnit.MILLISECONDS)
                     if (audio != null) {
-                        for (s in audio) {
-                            pcmChunkAccumulator.add(s)
+                        val drained = ArrayList<FloatArray>(16)
+                        drained.add(audio)
+                        liveAudioQueue.drainTo(drained, 15)
+                        for (chunk in drained) {
+                            for (s in chunk) {
+                                pcmChunkAccumulator.add(s)
+                            }
                         }
                         if (pcmChunkAccumulator.size >= LIVE_PUSH_SAMPLES) {
                             val batch = FloatArray(pcmChunkAccumulator.size) { pcmChunkAccumulator[it] }
@@ -240,22 +255,25 @@ class AsrStreamEngine(private val context: Context) {
         sessionHandle = sessionRes.handle
         activeSessionLang = sessionRes.resolvedLang
 
-        // Atomically snapshot up to 10s of recent buffered audio and enable live queue without gaps.
+        // Snapshot recent buffered audio: only perform multi-second backfill when a model took >1.5s to obtain/load.
         liveAudioQueue.clear()
         val rawSnapshot: FloatArray = synchronized(CaptureRepository.ringBuffer16k) {
             acceptLiveAudio = true
             if (needsInitialBackfill) CaptureRepository.ringBuffer16k.snapshot() else FloatArray(0)
         }
-        val bufferedSnapshot: FloatArray = if (rawSnapshot.size > MAX_BACKFILL_SAMPLES) {
-            rawSnapshot.copyOfRange(rawSnapshot.size - MAX_BACKFILL_SAMPLES, rawSnapshot.size)
-        } else {
-            rawSnapshot
+        val bufferedSnapshot: FloatArray = when {
+            rawSnapshot.size > MAX_BACKFILL_SAMPLES ->
+                rawSnapshot.copyOfRange(rawSnapshot.size - MAX_BACKFILL_SAMPLES, rawSnapshot.size)
+            rawSnapshot.size in (LIVE_PUSH_SAMPLES until INITIAL_LOAD_ONLY_SKIP_SAMPLES) ->
+                // Normal startup model-load jitter (<1.0s): keep at most last 0.6s so live audio starts cleanly.
+                rawSnapshot.copyOfRange((rawSnapshot.size - 9_600).coerceAtLeast(0), rawSnapshot.size)
+            else -> rawSnapshot
         }
 
         CaptureRepository.updateCaptionState(
             CaptureRepository.state.value.captionState.copy(
                 isEngineLoadingModel = false,
-                isBackfillingBuffer = bufferedSnapshot.size >= LIVE_PUSH_SAMPLES,
+                isBackfillingBuffer = bufferedSnapshot.size >= 24_000,
                 activeAsrModelPack = spec.tzfFile.name,
                 activeAsrLanguage = sessionRes.resolvedLang,
                 asrError = null
@@ -283,6 +301,11 @@ class AsrStreamEngine(private val context: Context) {
         val handle = sessionHandle
         if (handle == 0L) return
         val res = TinyAsrNative.pushAsrAudio(handle, pcm16k)
+        val audioMs = (pcm16k.size * 1000f) / 16_000f
+        if (audioMs > 0f && res.elapsedMs > 0L) {
+            val instantRtf = res.elapsedMs.toFloat() / audioMs
+            smoothedRtf = if (smoothedRtf <= 0f) instantRtf else (smoothedRtf * 0.7f) + (instantRtf * 0.3f)
+        }
         if (res.ok) {
             applyEvents(res.events, fromFinish = false)
         } else if (res.errorMessage != null) {
@@ -323,6 +346,7 @@ class AsrStreamEngine(private val context: Context) {
                     if (ev.words.isNotEmpty()) {
                         committedWords.addAll(ev.words)
                         CaptionWordFormatter.appendWords(fullTranscriptBuilder, ev.words)
+                        commitEventCount++
                         committedChanged = true
                         sawUpdate = true
                     }
@@ -332,12 +356,16 @@ class AsrStreamEngine(private val context: Context) {
                     committedWords.addAll(ev.words)
                     fullTranscriptBuilder.clear()
                     CaptionWordFormatter.appendWords(fullTranscriptBuilder, ev.words)
+                    commitEventCount++
                     committedChanged = true
                     sawUpdate = true
                 }
                 is AsrStreamEvent.Partial -> {
                     partialOpenText = CaptionWordFormatter.formatWords(ev.open)
                     partialTailText = CaptionWordFormatter.formatWords(ev.tail)
+                    if (partialOpenText.isNotEmpty() || partialTailText.isNotEmpty()) {
+                        partialEventCount++
+                    }
                     sawUpdate = true
                 }
                 is AsrStreamEvent.Eou -> {}
@@ -363,6 +391,9 @@ class AsrStreamEngine(private val context: Context) {
                 partialTailText = if (showProvisional) partialTailText else "",
                 fullTranscriptText = fullText,
                 committedWordCount = committedWords.size,
+                partialEventCount = partialEventCount,
+                commitEventCount = commitEventCount,
+                lastPushRtf = smoothedRtf,
                 lastCaptionUpdateMs = System.currentTimeMillis(),
                 asrError = null
             )
@@ -407,6 +438,8 @@ class AsrStreamEngine(private val context: Context) {
     companion object {
         private const val LIVE_PUSH_SAMPLES = 640 // 40 ms (1 tinyasr frame) for word-by-word live streaming
         private const val BACKFILL_STEP_SAMPLES = 6_400 // 400 ms per slice during startup catch-up
-        private const val MAX_BACKFILL_SAMPLES = 160_000 // up to 10s catch-up on late model load
+        private const val MAX_BACKFILL_SAMPLES = 96_000 // up to 6s catch-up on late model download
+        private const val INITIAL_LOAD_ONLY_SKIP_SAMPLES = 24_000 // 1.5s threshold separating normal load from download delay
+        private const val MAX_LIVE_QUEUE_CHUNKS = 80 // ~1.6s ceiling so captions never drift behind video
     }
 }

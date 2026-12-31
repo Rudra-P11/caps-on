@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.update
 
 data class AsrRecognitionSettings(
     val cpuThreads: Int = 4,
-    val lowCpuMode: Boolean = false,
+    val lowCpuMode: Boolean = true, // throttles heavy full-turn re-decodes so streaming stays responsive on mobile CPUs
     val beamWidth: Int = 1, // 1 = fast greedy for real-time word-by-word streaming, 4 = higher re-decode beam
     val showProvisionalCaptions: Boolean = true,
     val useParagraphFormatting: Boolean = true,
@@ -22,6 +22,9 @@ data class LiveCaptionState(
     val partialTailText: String = "",
     val fullTranscriptText: String = "",
     val committedWordCount: Int = 0,
+    val partialEventCount: Int = 0,
+    val commitEventCount: Int = 0,
+    val lastPushRtf: Float = 0f,
     val isBackfillingBuffer: Boolean = false,
     val isEngineLoadingModel: Boolean = false,
     val activeAsrModelPack: String? = null,
@@ -74,6 +77,8 @@ object CaptionWordFormatter {
 
 object AsrPreferencesRepository {
     private const val PREFS_NAME = "capson_asr_prefs"
+    private const val KEY_SCHEMA_VERSION = "asr_schema_version"
+    private const val CURRENT_SCHEMA_VERSION = 2
     private const val KEY_THREADS = "asr_threads"
     private const val KEY_LOW_CPU = "asr_low_cpu"
     private const val KEY_BEAM = "asr_beam"
@@ -92,9 +97,19 @@ object AsrPreferencesRepository {
         synchronized(this) {
             if (initialized) return
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val savedVersion = prefs.getInt(KEY_SCHEMA_VERSION, 0)
+            if (savedVersion < CURRENT_SCHEMA_VERSION) {
+                // Migrate earlier installs once to fast mobile streaming defaults (big-core 4T, greedy beam 1, streaming guard on).
+                prefs.edit()
+                    .putInt(KEY_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION)
+                    .putInt(KEY_THREADS, 4)
+                    .putBoolean(KEY_LOW_CPU, true)
+                    .putInt(KEY_BEAM, 1)
+                    .apply()
+            }
             _settings.value = AsrRecognitionSettings(
                 cpuThreads = prefs.getInt(KEY_THREADS, 4).coerceIn(1, 4),
-                lowCpuMode = prefs.getBoolean(KEY_LOW_CPU, false),
+                lowCpuMode = prefs.getBoolean(KEY_LOW_CPU, true),
                 beamWidth = prefs.getInt(KEY_BEAM, 1).coerceIn(1, 4),
                 showProvisionalCaptions = prefs.getBoolean(KEY_PROVISIONAL, true),
                 useParagraphFormatting = prefs.getBoolean(KEY_TINYPAR, true),
