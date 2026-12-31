@@ -1,5 +1,6 @@
 package com.capson.app
 
+import com.capson.app.audio.LanguageSessionFormatter
 import com.capson.app.models.MilestoneRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -39,5 +40,22 @@ class LanguagePackResolverTest {
         assertTrue(codes.size >= 70)
         assertTrue(codes.none { it.isBlank() })
         assertEquals(codes.size, codes.distinct().size)
+    }
+
+    @Test
+    fun languageSessionFormatterHandlesPercentCharactersSafely() {
+        val ready = LanguageSessionFormatter.formatReadyStatus(
+            prefix = "Detected English (94%)",
+            reusedNote = "reusing en-es-it-pt.tzf",
+            bufferedSeconds = 6.25f
+        )
+        assertEquals("Detected English (94%) • Model ready (reusing en-es-it-pt.tzf) • 6.3s buffered", ready)
+
+        val downloading = LanguageSessionFormatter.formatDownloadingStatus(
+            prefix = "Detected Russian (81%)",
+            stageText = "Downloading en-ru-uk.tzf.gz (42%)",
+            bufferedSeconds = 3.5f
+        )
+        assertEquals("Detected Russian (81%) • Downloading en-ru-uk.tzf.gz (42%) • Buffering audio (3.5s)", downloading)
     }
 }

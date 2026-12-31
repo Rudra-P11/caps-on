@@ -94,6 +94,7 @@ fun ModelsScreen(
                 CaptureRepository.setManualLanguageAndApply(context, code)
                 ModelDownloadManager.startDownload(context, pack)
             },
+            onPauseDownload = { pack -> ModelDownloadManager.pauseOrCancelDownload(context, pack.fileName) },
             onDismiss = { showLanguageSelector = false }
         )
     }
@@ -569,6 +570,7 @@ fun SettingsScreen(
                 CaptureRepository.setManualLanguageAndApply(context, code)
                 ModelDownloadManager.startDownload(context, pack)
             },
+            onPauseDownload = { pack -> ModelDownloadManager.pauseOrCancelDownload(context, pack.fileName) },
             onDismiss = { showLanguageSelector = false }
         )
     }

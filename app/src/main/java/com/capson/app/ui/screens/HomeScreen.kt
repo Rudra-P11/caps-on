@@ -155,6 +155,7 @@ fun HomeScreen(
                 CaptureRepository.setManualLanguageAndApply(context, code)
                 ModelDownloadManager.startDownload(context, pack)
             },
+            onPauseDownload = { pack -> ModelDownloadManager.pauseOrCancelDownload(context, pack.fileName) },
             onDismiss = { showLanguageSelector = false }
         )
     }
@@ -425,6 +426,40 @@ private fun AudioCaptureCard(
                 label = "Installed Packs",
                 value = "${modelState.installedPacks.size} downloaded (${formatMb(modelState.installedPacksBytes)})"
             )
+
+            val activeDownload = modelState.downloads.values.firstOrNull {
+                it.stage == com.capson.app.models.DownloadStage.DOWNLOADING ||
+                    it.stage == com.capson.app.models.DownloadStage.QUEUED ||
+                    it.stage == com.capson.app.models.DownloadStage.DECOMPRESSING ||
+                    it.stage == com.capson.app.models.DownloadStage.VERIFYING
+            }
+            if (activeDownload != null && !captureState.isRunning) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = when (activeDownload.stage) {
+                        com.capson.app.models.DownloadStage.QUEUED ->
+                            "Preparing ${activeDownload.packFileName}..."
+                        com.capson.app.models.DownloadStage.DOWNLOADING ->
+                            "Downloading ${activeDownload.packFileName}: ${(activeDownload.progressFraction * 100).toInt()}%"
+                        com.capson.app.models.DownloadStage.DECOMPRESSING ->
+                            "Unpacking ${activeDownload.packFileName}..."
+                        com.capson.app.models.DownloadStage.VERIFYING ->
+                            "Verifying ${activeDownload.packFileName}..."
+                        else -> activeDownload.packFileName
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                if (activeDownload.stage == com.capson.app.models.DownloadStage.DOWNLOADING) {
+                    LinearProgressIndicator(
+                        progress = { activeDownload.progressFraction.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
 
             if (captureState.isRunning) {
                 Spacer(modifier = Modifier.height(6.dp))

@@ -3,6 +3,7 @@ package com.capson.app.ui.screens
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,7 +14,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
@@ -41,6 +44,7 @@ fun LanguageSelectorDialog(
     onSelectAutoDetect: () -> Unit,
     onSelectManualLanguage: (String) -> Unit,
     onDownloadPackForLanguage: (code: String, pack: TinyAsrPackEntry) -> Unit = { _, _ -> },
+    onPauseDownload: (TinyAsrPackEntry) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     var search by remember { mutableStateOf("") }
@@ -108,7 +112,7 @@ fun LanguageSelectorDialog(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 270.dp),
+                        .heightIn(max = 280.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     items(allCodes, key = { it }) { code ->
@@ -117,59 +121,123 @@ fun LanguageSelectorDialog(
                             MilestoneRegistry.codeMatches(currentLanguageCode, code)
                         val pack = resolved?.pack
                         val download = pack?.let { activeDownloads[it.fileName] }
+                        val isActivelyDownloading = download != null && (
+                            download.stage == DownloadStage.QUEUED ||
+                                download.stage == DownloadStage.DOWNLOADING ||
+                                download.stage == DownloadStage.DECOMPRESSING ||
+                                download.stage == DownloadStage.VERIFYING
+                            )
 
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    if (resolved != null && !resolved.isAlreadyInstalled && pack != null) {
+                                    if (resolved != null && resolved.isAlreadyInstalled) {
+                                        onSelectManualLanguage(code)
+                                        onDismiss()
+                                    } else if (pack != null && !isActivelyDownloading) {
                                         onDownloadPackForLanguage(code, pack)
                                     } else {
                                         onSelectManualLanguage(code)
                                     }
-                                    onDismiss()
                                 }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .padding(vertical = 4.dp)
                         ) {
-                            RadioButton(
-                                selected = isSelected,
-                                onClick = {
-                                    onSelectManualLanguage(code)
-                                    onDismiss()
-                                }
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "${MilestoneRegistry.displayNameForLanguage(code)} ($code)",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                val packInfo = when {
-                                    resolved == null -> "No pack"
-                                    resolved.isAlreadyInstalled -> "Installed (${resolved.pack.tzfFileName})"
-                                    download != null && download.stage == DownloadStage.DOWNLOADING ->
-                                        "Downloading ${(download.progressFraction * 100).toInt()}%"
-                                    else -> "${resolved.pack.fileName} (${resolved.pack.sizeMiB} MiB)"
-                                }
-                                Text(
-                                    text = packInfo,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (resolved?.isAlreadyInstalled == true) {
-                                        MaterialTheme.colorScheme.secondary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
-                                )
-                            }
-                            if (resolved != null && !resolved.isAlreadyInstalled && pack != null && download == null) {
-                                FilledTonalButton(
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(
+                                    selected = isSelected,
                                     onClick = {
-                                        onDownloadPackForLanguage(code, pack)
-                                        onDismiss()
+                                        onSelectManualLanguage(code)
+                                        if (resolved?.isAlreadyInstalled == true) {
+                                            onDismiss()
+                                        }
                                     }
+                                )
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 6.dp)
                                 ) {
-                                    Text("Get")
+                                    Text(
+                                        text = "${MilestoneRegistry.displayNameForLanguage(code)} ($code)",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    val packInfo = when {
+                                        resolved == null -> "No pack"
+                                        resolved.isAlreadyInstalled -> "Installed (${resolved.pack.tzfFileName})"
+                                        download?.stage == DownloadStage.QUEUED -> "Preparing download..."
+                                        download?.stage == DownloadStage.DOWNLOADING ->
+                                            "Downloading ${(download.progressFraction * 100).toInt()}% (${resolved.pack.sizeMiB} MiB)"
+                                        download?.stage == DownloadStage.DECOMPRESSING -> "Unpacking model..."
+                                        download?.stage == DownloadStage.VERIFYING -> "Verifying model..."
+                                        download?.stage == DownloadStage.PAUSED ->
+                                            "Paused ${(download.progressFraction * 100).toInt()}% • ${resolved.pack.fileName}"
+                                        download?.stage == DownloadStage.FAILED ->
+                                            "Failed: ${download.errorMessage ?: "Network error"}"
+                                        else -> "${resolved.pack.fileName} (${resolved.pack.sizeMiB} MiB)"
+                                    }
+                                    Text(
+                                        text = packInfo,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = when {
+                                            resolved?.isAlreadyInstalled == true -> MaterialTheme.colorScheme.secondary
+                                            download?.stage == DownloadStage.FAILED -> MaterialTheme.colorScheme.error
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
+                                }
+                                if (resolved != null && !resolved.isAlreadyInstalled && pack != null) {
+                                    when {
+                                        download?.stage == DownloadStage.DOWNLOADING -> {
+                                            OutlinedButton(
+                                                onClick = { onPauseDownload(pack) },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                            ) {
+                                                Text("Pause")
+                                            }
+                                        }
+                                        isActivelyDownloading -> {
+                                            Text(
+                                                text = "...",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.padding(horizontal = 8.dp)
+                                            )
+                                        }
+                                        else -> {
+                                            val buttonLabel = when (download?.stage) {
+                                                DownloadStage.PAUSED -> "Resume"
+                                                DownloadStage.FAILED -> "Retry"
+                                                else -> "Get"
+                                            }
+                                            FilledTonalButton(
+                                                onClick = { onDownloadPackForLanguage(code, pack) },
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                            ) {
+                                                Text(buttonLabel)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (isActivelyDownloading && download != null) {
+                                if (download.stage == DownloadStage.DOWNLOADING) {
+                                    LinearProgressIndicator(
+                                        progress = { download.progressFraction.coerceIn(0f, 1f) },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 48.dp, end = 8.dp, top = 2.dp)
+                                    )
+                                } else {
+                                    LinearProgressIndicator(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 48.dp, end = 8.dp, top = 2.dp)
+                                    )
                                 }
                             }
                         }

@@ -4,6 +4,7 @@ import android.content.Context
 import com.capson.app.nativebridge.TinyAsrNative
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -84,6 +85,7 @@ object ModelDownloadManager {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val userPausedPacks = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
     private var initialized = false
@@ -200,62 +202,105 @@ object ModelDownloadManager {
         }
     }
 
+    fun isPausedByUser(fileName: String): Boolean = userPausedPacks.contains(fileName)
+
     fun startDownload(context: Context, pack: TinyAsrPackEntry) {
         val appCtx = context.applicationContext
         ensureInitialized(appCtx)
+        userPausedPacks.remove(pack.fileName)
         if (_state.value.installedPacks.containsKey(pack.fileName)) {
             return
         }
-        val existingJob = activeJobs[pack.fileName]
-        if (existingJob != null && existingJob.isActive) {
-            return
-        }
 
-        val job = scope.launch {
-            runCatching {
-                downloadAndInstallPack(appCtx, pack)
-            }.onFailure { err ->
-                if (err is CancellationException) {
-                    val partLen = File(packsDirectory(appCtx), "${pack.fileName}$PART_SUFFIX")
-                        .takeIf { it.exists() }?.length() ?: 0L
-                    updateDownloadState(
-                        pack.fileName,
-                        ActiveDownloadState(
-                            packFileName = pack.fileName,
-                            bytesDownloaded = partLen,
-                            totalBytes = (pack.sizeMiB * 1024.0 * 1024.0).toLong(),
-                            stage = DownloadStage.PAUSED
-                        )
-                    )
-                } else {
-                    val partLen = File(packsDirectory(appCtx), "${pack.fileName}$PART_SUFFIX")
-                        .takeIf { it.exists() }?.length() ?: 0L
-                    updateDownloadState(
-                        pack.fileName,
-                        ActiveDownloadState(
-                            packFileName = pack.fileName,
-                            bytesDownloaded = partLen,
-                            totalBytes = (pack.sizeMiB * 1024.0 * 1024.0).toLong(),
-                            stage = DownloadStage.FAILED,
-                            errorMessage = err.message ?: err.javaClass.simpleName
-                        )
-                    )
-                }
-                refreshInstalledState(appCtx)
+        val jobToStart: Job? = synchronized(activeJobs) {
+            val existingJob = activeJobs[pack.fileName]
+            if (existingJob != null && existingJob.isActive) {
+                return
             }
-            activeJobs.remove(pack.fileName)
+
+            val existingPartLen = File(packsDirectory(appCtx), "${pack.fileName}$PART_SUFFIX")
+                .takeIf { it.exists() }?.length() ?: 0L
+            val estimatedTotal = (pack.sizeMiB * 1024.0 * 1024.0).toLong()
+            updateDownloadState(
+                pack.fileName,
+                ActiveDownloadState(
+                    packFileName = pack.fileName,
+                    bytesDownloaded = existingPartLen,
+                    totalBytes = estimatedTotal,
+                    stage = DownloadStage.QUEUED
+                )
+            )
+
+            val job = scope.launch(start = CoroutineStart.LAZY) {
+                runCatching {
+                    downloadAndInstallPack(appCtx, pack)
+                }.onFailure { err ->
+                    if (err is CancellationException) {
+                        val partLen = File(packsDirectory(appCtx), "${pack.fileName}$PART_SUFFIX")
+                            .takeIf { it.exists() }?.length() ?: 0L
+                        updateDownloadState(
+                            pack.fileName,
+                            ActiveDownloadState(
+                                packFileName = pack.fileName,
+                                bytesDownloaded = partLen,
+                                totalBytes = estimatedTotal,
+                                stage = DownloadStage.PAUSED
+                            )
+                        )
+                    } else {
+                        val partLen = File(packsDirectory(appCtx), "${pack.fileName}$PART_SUFFIX")
+                            .takeIf { it.exists() }?.length() ?: 0L
+                        updateDownloadState(
+                            pack.fileName,
+                            ActiveDownloadState(
+                                packFileName = pack.fileName,
+                                bytesDownloaded = partLen,
+                                totalBytes = estimatedTotal,
+                                stage = DownloadStage.FAILED,
+                                errorMessage = err.message ?: err.javaClass.simpleName
+                            )
+                        )
+                    }
+                    refreshInstalledState(appCtx)
+                }
+            }
+            activeJobs[pack.fileName] = job
+            job.invokeOnCompletion {
+                activeJobs.remove(pack.fileName, job)
+            }
+            job
         }
-        activeJobs[pack.fileName] = job
+        jobToStart?.start()
     }
 
     fun pauseOrCancelDownload(context: Context, fileName: String) {
+        userPausedPacks.add(fileName)
         activeJobs[fileName]?.cancel()
         activeJobs.remove(fileName)
-        refreshInstalledState(context.applicationContext)
+        val appCtx = context.applicationContext
+        val existing = _state.value.downloads[fileName]
+        val partLen = File(packsDirectory(appCtx), "$fileName$PART_SUFFIX")
+            .takeIf { it.exists() }?.length() ?: existing?.bytesDownloaded ?: 0L
+        val total = existing?.totalBytes ?: MilestoneRegistry.allPacks
+            .firstOrNull { it.fileName == fileName }
+            ?.let { (it.sizeMiB * 1024.0 * 1024.0).toLong() } ?: 0L
+        if (partLen > 0L || existing != null) {
+            updateDownloadState(
+                fileName,
+                ActiveDownloadState(
+                    packFileName = fileName,
+                    bytesDownloaded = partLen,
+                    totalBytes = total,
+                    stage = DownloadStage.PAUSED
+                )
+            )
+        }
+        refreshInstalledState(appCtx)
     }
 
     fun deletePackOrPartial(context: Context, pack: TinyAsrPackEntry) {
         val appCtx = context.applicationContext
+        userPausedPacks.remove(pack.fileName)
         activeJobs[pack.fileName]?.cancel()
         activeJobs.remove(pack.fileName)
 

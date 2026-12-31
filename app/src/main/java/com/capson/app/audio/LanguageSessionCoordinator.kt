@@ -7,6 +7,7 @@ import com.capson.app.models.MilestoneRegistry
 import com.capson.app.models.ModelDownloadManager
 import com.capson.app.nativebridge.LidCandidate
 import com.capson.app.nativebridge.TinyAsrNative
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -16,6 +17,19 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
+import kotlin.concurrent.thread
+
+object LanguageSessionFormatter {
+    fun formatReadyStatus(prefix: String, reusedNote: String, bufferedSeconds: Float): String {
+        val buffered = String.format(Locale.US, "%.1fs", bufferedSeconds)
+        return "$prefix • Model ready ($reusedNote) • $buffered buffered"
+    }
+
+    fun formatDownloadingStatus(prefix: String, stageText: String, bufferedSeconds: Float): String {
+        val buffered = String.format(Locale.US, "%.1fs", bufferedSeconds)
+        return "$prefix • $stageText • Buffering audio ($buffered)"
+    }
+}
 
 /**
  * Coordinates TinyLID spoken-language identification, smart pack reuse / on-demand download,
@@ -26,9 +40,14 @@ class LanguageSessionCoordinator(
     private val onModelReadyForAsr: (tzfFile: File, languageCode: String) -> Unit
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val stateLock = Any()
+    private val lidLock = Any()
 
     @Volatile
     private var lidHandle: Long = 0L
+
+    @Volatile
+    private var destroyed = false
 
     @Volatile
     private var speechSamplesAccumulated = 0L
@@ -64,31 +83,60 @@ class LanguageSessionCoordinator(
         CaptureRepository.onLanguageConfigChanged = { resetForConfigChange() }
 
         scope.launch {
-            if (lidHandle == 0L) {
+            try {
                 val corePaths = CoreModelAssets.ensureExtracted(context)
-                lidHandle = TinyAsrNative.createLidModel(
-                    lidPath = corePaths.lidFile.absolutePath,
-                    vadPath = corePaths.vadFile.absolutePath,
-                    threads = 2
+                synchronized(lidLock) {
+                    if (!destroyed && lidHandle == 0L) {
+                        lidHandle = TinyAsrNative.createLidModel(
+                            lidPath = corePaths.lidFile.absolutePath,
+                            vadPath = corePaths.vadFile.absolutePath,
+                            threads = 2
+                        )
+                    }
+                }
+                synchronized(stateLock) {
+                    if (!destroyed) {
+                        applyCurrentPolicy()
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                CaptureRepository.updateLanguageState(
+                    LanguagePipelineState(
+                        phase = LanguagePhase.MODEL_MISSING,
+                        statusDetail = "Language coordinator error: ${t.message ?: t.javaClass.simpleName}"
+                    )
                 )
             }
-            applyCurrentPolicy()
         }
 
         monitorJob?.cancel()
         monitorJob = scope.launch {
-            while (true) {
+            while (!destroyed) {
                 delay(250L)
-                val lang = activeLanguageLocked
-                if (lang != null) {
-                    syncDownloadOrReadyState(lang)
+                try {
+                    synchronized(stateLock) {
+                        val lang = activeLanguageLocked
+                        if (lang != null) {
+                            syncDownloadOrReadyState(lang)
+                        }
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    CaptureRepository.updateLanguageState(
+                        CaptureRepository.state.value.languageState.copy(
+                            statusDetail = "Language sync warning: ${t.message ?: t.javaClass.simpleName}"
+                        )
+                    )
                 }
             }
         }
     }
 
     fun onSpeechAudioChunk(vadSpeechProb: Float, sampleCount16k: Int) {
-        if (!ModelDownloadManager.state.value.autoLanguageDetect) return
+        if (destroyed || !ModelDownloadManager.state.value.autoLanguageDetect) return
 
         if (vadSpeechProb >= 0.40f) {
             speechSamplesAccumulated += sampleCount16k.toLong()
@@ -108,37 +156,55 @@ class LanguageSessionCoordinator(
     }
 
     fun resetForConfigChange() {
-        speechSamplesAccumulated = 0L
-        activeLanguageLocked = null
-        activeConfidence = 0f
-        activeTopCandidates = emptyList()
-        detectionAttempts = 0
-        lastNotifiedPackPath = null
-        lastNotifiedLangCode = null
-        applyCurrentPolicy()
+        scope.launch {
+            synchronized(stateLock) {
+                if (destroyed) return@synchronized
+                speechSamplesAccumulated = 0L
+                activeLanguageLocked = null
+                activeConfidence = 0f
+                activeTopCandidates = emptyList()
+                detectionAttempts = 0
+                lastNotifiedPackPath = null
+                lastNotifiedLangCode = null
+                applyCurrentPolicy()
+            }
+        }
     }
 
     fun reapplyOnResume() {
-        lastNotifiedPackPath = null
-        lastNotifiedLangCode = null
-        val lang = activeLanguageLocked
-        if (lang != null) {
-            syncDownloadOrReadyState(lang)
-        } else {
-            applyCurrentPolicy()
+        scope.launch {
+            synchronized(stateLock) {
+                if (destroyed) return@synchronized
+                lastNotifiedPackPath = null
+                lastNotifiedLangCode = null
+                val lang = activeLanguageLocked
+                if (lang != null) {
+                    syncDownloadOrReadyState(lang)
+                } else {
+                    applyCurrentPolicy()
+                }
+            }
         }
     }
 
     fun destroy() {
+        destroyed = true
         CaptureRepository.onLanguageConfigChanged = null
         monitorJob?.cancel()
         monitorJob = null
-        val handleToFree = lidHandle
-        lidHandle = 0L
-        if (handleToFree != 0L) {
-            TinyAsrNative.destroyLidModel(handleToFree)
-        }
         scope.cancel()
+        val handleToFree = synchronized(lidLock) {
+            val h = lidHandle
+            lidHandle = 0L
+            h
+        }
+        if (handleToFree != 0L) {
+            thread(start = true, name = "CapsOn-LidDestroy") {
+                synchronized(lidLock) {
+                    TinyAsrNative.destroyLidModel(handleToFree)
+                }
+            }
+        }
     }
 
     private fun applyCurrentPolicy() {
@@ -164,8 +230,7 @@ class LanguageSessionCoordinator(
     }
 
     private fun triggerDetectionPass() {
-        val handle = lidHandle
-        if (handle == 0L || detectionInProgress) return
+        if (destroyed || detectionInProgress) return
         val audioSnapshot = CaptureRepository.ringBuffer16k.snapshot()
         if (audioSnapshot.size < INITIAL_LID_SPEECH_SAMPLES) return
 
@@ -174,31 +239,52 @@ class LanguageSessionCoordinator(
 
         scope.launch {
             try {
-                val result = TinyAsrNative.detectLanguage(
-                    handle = handle,
-                    audio16k = audioSnapshot,
-                    candidatesCsv = MilestoneRegistry.allCandidateCodesCsv
-                )
-                if (result.ok && result.language.isNotBlank()) {
-                    // Only switch if no language locked yet OR confidence clearly improves
-                    if (activeLanguageLocked == null || result.confidence > activeConfidence + 0.1f) {
-                        activeLanguageLocked = result.language
-                        activeConfidence = result.confidence
-                        activeTopCandidates = result.topCandidates
-                        isAutoDetectedCurrent = true
-                        syncDownloadOrReadyState(result.language)
-                    }
-                } else if (result.noSpeech && activeLanguageLocked == null) {
-                    // Reset speech accumulator slightly so we try again on actual speech
-                    speechSamplesAccumulated = (INITIAL_LID_SPEECH_SAMPLES / 2).toLong()
-                    CaptureRepository.updateLanguageState(
-                        LanguagePipelineState(
-                            phase = LanguagePhase.DETECTING_LANGUAGE,
-                            isAutoDetected = true,
-                            statusDetail = "Waiting for clear spoken speech for TinyLID..."
+                val result = synchronized(lidLock) {
+                    val handle = lidHandle
+                    if (destroyed || handle == 0L) {
+                        null
+                    } else {
+                        TinyAsrNative.detectLanguage(
+                            handle = handle,
+                            audio16k = audioSnapshot,
+                            candidatesCsv = MilestoneRegistry.allCandidateCodesCsv
                         )
-                    )
+                    }
+                } ?: return@launch
+
+                synchronized(stateLock) {
+                    if (destroyed || !ModelDownloadManager.state.value.autoLanguageDetect) {
+                        return@synchronized
+                    }
+                    if (result.ok && result.language.isNotBlank()) {
+                        // Only switch if no language locked yet OR confidence clearly improves
+                        if (activeLanguageLocked == null || result.confidence > activeConfidence + 0.1f) {
+                            activeLanguageLocked = result.language
+                            activeConfidence = result.confidence
+                            activeTopCandidates = result.topCandidates
+                            isAutoDetectedCurrent = true
+                            syncDownloadOrReadyState(result.language)
+                        }
+                    } else if (result.noSpeech && activeLanguageLocked == null) {
+                        // Reset speech accumulator slightly so we try again on actual speech
+                        speechSamplesAccumulated = (INITIAL_LID_SPEECH_SAMPLES / 2).toLong()
+                        CaptureRepository.updateLanguageState(
+                            LanguagePipelineState(
+                                phase = LanguagePhase.DETECTING_LANGUAGE,
+                                isAutoDetected = true,
+                                statusDetail = "Waiting for clear spoken speech for TinyLID..."
+                            )
+                        )
+                    }
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                CaptureRepository.updateLanguageState(
+                    CaptureRepository.state.value.languageState.copy(
+                        statusDetail = "Language detection error: ${t.message ?: t.javaClass.simpleName}"
+                    )
+                )
             } finally {
                 detectionInProgress = false
             }
@@ -250,10 +336,10 @@ class LanguageSessionCoordinator(
                     targetPackFileName = resolved.pack.fileName,
                     reusedExistingPack = true,
                     downloadProgress = 1f,
-                    statusDetail = String.format(
-                        Locale.US,
-                        "$prefix • Model ready ($reusedNote) • %.1fs buffered",
-                        bufferedSec
+                    statusDetail = LanguageSessionFormatter.formatReadyStatus(
+                        prefix = prefix,
+                        reusedNote = reusedNote,
+                        bufferedSeconds = bufferedSec
                     )
                 )
             )
@@ -269,7 +355,12 @@ class LanguageSessionCoordinator(
         }
 
         val activeDownload = modelState.downloads[resolved.pack.fileName]
-        if (activeDownload == null && modelState.autoDownloadMissingModel) {
+        val shouldAutoResumeRecoveredPartial =
+            activeDownload?.stage == DownloadStage.PAUSED &&
+                !ModelDownloadManager.isPausedByUser(resolved.pack.fileName)
+        if ((activeDownload == null || shouldAutoResumeRecoveredPartial) &&
+            modelState.autoDownloadMissingModel
+        ) {
             ModelDownloadManager.startDownload(context, resolved.pack)
         }
 
@@ -298,16 +389,21 @@ class LanguageSessionCoordinator(
                     targetPackFileName = resolved.pack.fileName,
                     downloadProgress = latestDownload.progressFraction,
                     downloadStage = latestDownload.stage,
-                    statusDetail = String.format(
-                        Locale.US,
-                        "$prefix • $stageText • Buffering audio (%.1fs)",
-                        bufferedSec
+                    statusDetail = LanguageSessionFormatter.formatDownloadingStatus(
+                        prefix = prefix,
+                        stageText = stageText,
+                        bufferedSeconds = bufferedSec
                     )
                 )
             )
         } else {
-            val failNote = latestDownload?.errorMessage?.let { "Download failed: $it" }
-                ?: "Pack ${resolved.pack.fileName} (${resolved.pack.sizeMiB} MiB) required"
+            val failNote = when {
+                latestDownload?.stage == DownloadStage.FAILED ->
+                    "Download failed: ${latestDownload.errorMessage ?: "Network error"}"
+                latestDownload?.stage == DownloadStage.PAUSED ->
+                    "Download paused (${(latestDownload.progressFraction * 100).toInt()}%) — tap Resume"
+                else -> "Pack ${resolved.pack.fileName} (${resolved.pack.sizeMiB} MiB) required"
+            }
             CaptureRepository.updateLanguageState(
                 LanguagePipelineState(
                     phase = LanguagePhase.MODEL_MISSING,
