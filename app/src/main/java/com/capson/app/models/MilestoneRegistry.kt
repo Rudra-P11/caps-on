@@ -202,6 +202,13 @@ object MilestoneRegistry {
         allPacks.flatMap { it.languageCodes }.distinct()
     }
 
+    val orderedLanguageCodes: List<String> by lazy {
+        val rest = allCandidateCodes
+            .filterNot { it.equals("en", ignoreCase = true) }
+            .sortedBy { displayNameForLanguage(it).lowercase() }
+        listOf("en") + rest
+    }
+
     val allCandidateCodesCsv: String by lazy {
         allCandidateCodes.joinToString(",")
     }

@@ -12,8 +12,8 @@ android {
         applicationId = "com.capson.app"
         minSdk = 30
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.6.1-m6"
+        versionCode = 8
+        versionName = "0.6.2-m6"
 
         ndk {
             abiFilters += "arm64-v8a"

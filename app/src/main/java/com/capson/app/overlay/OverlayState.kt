@@ -89,7 +89,7 @@ data class CaptionStyleConfig(
     val horizontalAlignment: CaptionTextAlign = CaptionTextAlign.CENTER,
     val horizontalMarginDp: Int = 16,
     val verticalOffsetDp: Int = 24,
-    val maxLines: Int = 3,
+    val maxLines: Int = 2,
     val maxWidthPercent: Int = 90,
     val autoLineWrap: Boolean = true
 ) {

@@ -95,6 +95,7 @@ fun ModelsScreen(
                 ModelDownloadManager.startDownload(context, pack)
             },
             onPauseDownload = { pack -> ModelDownloadManager.pauseOrCancelDownload(context, pack.fileName) },
+            onDeletePack = { pack -> ModelDownloadManager.deletePackOrPartial(context, pack) },
             onDismiss = { showLanguageSelector = false }
         )
     }
@@ -571,6 +572,7 @@ fun SettingsScreen(
                 ModelDownloadManager.startDownload(context, pack)
             },
             onPauseDownload = { pack -> ModelDownloadManager.pauseOrCancelDownload(context, pack.fileName) },
+            onDeletePack = { pack -> ModelDownloadManager.deletePackOrPartial(context, pack) },
             onDismiss = { showLanguageSelector = false }
         )
     }
@@ -664,14 +666,14 @@ fun SettingsScreen(
                             onClick = {
                                 AsrPreferencesRepository.update(context) { it.copy(beamWidth = 1) }
                             },
-                            label = { Text("Fast Greedy (Beam 1)") }
+                            label = { Text("Fast Word-by-Word (Beam 1)") }
                         )
                         FilterChip(
                             selected = asrSettings.beamWidth == 4,
                             onClick = {
                                 AsrPreferencesRepository.update(context) { it.copy(beamWidth = 4) }
                             },
-                            label = { Text("Accurate (Beam 4)") }
+                            label = { Text("Higher Beam (Beam 4)") }
                         )
                     }
 

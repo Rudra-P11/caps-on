@@ -8,9 +8,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 data class AsrRecognitionSettings(
-    val cpuThreads: Int = 2,
+    val cpuThreads: Int = 4,
     val lowCpuMode: Boolean = false,
-    val beamWidth: Int = 4, // 1 = fast greedy, 4 = full-context accuracy
+    val beamWidth: Int = 1, // 1 = fast greedy for real-time word-by-word streaming, 4 = higher re-decode beam
     val showProvisionalCaptions: Boolean = true,
     val useParagraphFormatting: Boolean = true,
     val silenceClearSeconds: Int = 8 // 0 = never auto-clear
@@ -93,9 +93,9 @@ object AsrPreferencesRepository {
             if (initialized) return
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             _settings.value = AsrRecognitionSettings(
-                cpuThreads = prefs.getInt(KEY_THREADS, 2).coerceIn(1, 4),
+                cpuThreads = prefs.getInt(KEY_THREADS, 4).coerceIn(1, 4),
                 lowCpuMode = prefs.getBoolean(KEY_LOW_CPU, false),
-                beamWidth = prefs.getInt(KEY_BEAM, 4).coerceIn(1, 4),
+                beamWidth = prefs.getInt(KEY_BEAM, 1).coerceIn(1, 4),
                 showProvisionalCaptions = prefs.getBoolean(KEY_PROVISIONAL, true),
                 useParagraphFormatting = prefs.getBoolean(KEY_TINYPAR, true),
                 silenceClearSeconds = prefs.getInt(KEY_SILENCE_CLEAR_SEC, 8).coerceIn(0, 30)

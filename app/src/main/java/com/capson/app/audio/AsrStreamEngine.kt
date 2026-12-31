@@ -25,6 +25,7 @@ class AsrStreamEngine(private val context: Context) {
 
     private sealed interface Command {
         data class Activate(val spec: TargetModelSpec) : Command
+        data class UnloadIfPack(val packFileName: String) : Command
         data object PauseAndFlush : Command
         data object StopAndDestroy : Command
     }
@@ -55,7 +56,7 @@ class AsrStreamEngine(private val context: Context) {
         AsrPreferencesRepository.ensureLoaded(context)
         running = true
         workerThread = thread(start = true, name = "CapsOn-AsrEngine") {
-            Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT)
+            Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY)
             runWorkerLoop()
         }
     }
@@ -63,6 +64,13 @@ class AsrStreamEngine(private val context: Context) {
     fun activateModel(tzfFile: File, languageCode: String) {
         if (!running) start()
         commandQueue.offer(Command.Activate(TargetModelSpec(tzfFile, languageCode)))
+    }
+
+    fun unloadPack(packFileName: String) {
+        if (!running) return
+        acceptLiveAudio = false
+        liveAudioQueue.clear()
+        commandQueue.offer(Command.UnloadIfPack(packFileName))
     }
 
     fun enqueueLiveAudio(samples16k: FloatArray) {
@@ -104,6 +112,21 @@ class AsrStreamEngine(private val context: Context) {
                         handleActivate(cmd.spec)
                         continue
                     }
+                    is Command.UnloadIfPack -> {
+                        val expectedTzf = cmd.packFileName.removeSuffix(".gz")
+                        val currentPackName = loadedPackPath?.let { File(it).name }
+                        if (currentPackName == null || currentPackName == expectedTzf || currentPackName == cmd.packFileName) {
+                            acceptLiveAudio = false
+                            liveAudioQueue.clear()
+                            pcmChunkAccumulator.clear()
+                            destroySessionOnly()
+                            destroyModelsOnly()
+                            committedWords.clear()
+                            fullTranscriptBuilder.clear()
+                            CaptureRepository.updateCaptionState(LiveCaptionState())
+                        }
+                        continue
+                    }
                     Command.PauseAndFlush -> {
                         flushPendingAndFinishSession(pcmChunkAccumulator)
                         continue
@@ -116,7 +139,7 @@ class AsrStreamEngine(private val context: Context) {
                 }
 
                 if (sessionHandle != 0L) {
-                    val audio = liveAudioQueue.poll(60L, TimeUnit.MILLISECONDS)
+                    val audio = liveAudioQueue.poll(35L, TimeUnit.MILLISECONDS)
                     if (audio != null) {
                         for (s in audio) {
                             pcmChunkAccumulator.add(s)
@@ -217,24 +240,29 @@ class AsrStreamEngine(private val context: Context) {
         sessionHandle = sessionRes.handle
         activeSessionLang = sessionRes.resolvedLang
 
-        // Atomically snapshot buffered audio and enable live queue without gaps.
+        // Atomically snapshot up to 10s of recent buffered audio and enable live queue without gaps.
         liveAudioQueue.clear()
-        val bufferedSnapshot: FloatArray = synchronized(CaptureRepository.ringBuffer16k) {
+        val rawSnapshot: FloatArray = synchronized(CaptureRepository.ringBuffer16k) {
             acceptLiveAudio = true
             if (needsInitialBackfill) CaptureRepository.ringBuffer16k.snapshot() else FloatArray(0)
+        }
+        val bufferedSnapshot: FloatArray = if (rawSnapshot.size > MAX_BACKFILL_SAMPLES) {
+            rawSnapshot.copyOfRange(rawSnapshot.size - MAX_BACKFILL_SAMPLES, rawSnapshot.size)
+        } else {
+            rawSnapshot
         }
 
         CaptureRepository.updateCaptionState(
             CaptureRepository.state.value.captionState.copy(
                 isEngineLoadingModel = false,
-                isBackfillingBuffer = bufferedSnapshot.isNotEmpty(),
+                isBackfillingBuffer = bufferedSnapshot.size >= LIVE_PUSH_SAMPLES,
                 activeAsrModelPack = spec.tzfFile.name,
                 activeAsrLanguage = sessionRes.resolvedLang,
                 asrError = null
             )
         )
 
-        if (bufferedSnapshot.isNotEmpty()) {
+        if (bufferedSnapshot.size >= LIVE_PUSH_SAMPLES) {
             var offset = 0
             while (offset < bufferedSnapshot.size && running && commandQueue.isEmpty()) {
                 val end = (offset + BACKFILL_STEP_SAMPLES).coerceAtMost(bufferedSnapshot.size)
@@ -326,7 +354,7 @@ class AsrStreamEngine(private val context: Context) {
 
         val showProvisional = AsrPreferencesRepository.settings.value.showProvisionalCaptions
         val fullText = fullTranscriptBuilder.toString().trim()
-        val committedTail = CaptionWordFormatter.tailWindow(fullText, maxChars = 220)
+        val committedTail = CaptionWordFormatter.tailWindow(fullText, maxChars = 160)
 
         CaptureRepository.updateCaptionState(
             CaptureRepository.state.value.captionState.copy(
@@ -377,7 +405,8 @@ class AsrStreamEngine(private val context: Context) {
     }
 
     companion object {
-        private const val LIVE_PUSH_SAMPLES = 2_560 // 160 ms at 16 kHz
-        private const val BACKFILL_STEP_SAMPLES = 5_120 // 320 ms per step during startup backfill
+        private const val LIVE_PUSH_SAMPLES = 640 // 40 ms (1 tinyasr frame) for word-by-word live streaming
+        private const val BACKFILL_STEP_SAMPLES = 6_400 // 400 ms per slice during startup catch-up
+        private const val MAX_BACKFILL_SAMPLES = 160_000 // up to 10s catch-up on late model load
     }
 }

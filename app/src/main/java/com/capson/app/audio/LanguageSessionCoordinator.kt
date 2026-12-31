@@ -37,7 +37,8 @@ object LanguageSessionFormatter {
  */
 class LanguageSessionCoordinator(
     private val context: Context,
-    private val onModelReadyForAsr: (tzfFile: File, languageCode: String) -> Unit
+    private val onModelReadyForAsr: (tzfFile: File, languageCode: String) -> Unit,
+    private val onModelDeleted: (packFileName: String) -> Unit = {}
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val stateLock = Any()
@@ -80,7 +81,23 @@ class LanguageSessionCoordinator(
 
     fun start() {
         ModelDownloadManager.ensureInitialized(context)
+        ModelDownloadManager.clearDeletedMarks()
         CaptureRepository.onLanguageConfigChanged = { resetForConfigChange() }
+        ModelDownloadManager.onPackDeleted = { deletedPackFileName ->
+            onModelDeleted(deletedPackFileName)
+            scope.launch {
+                synchronized(stateLock) {
+                    if (!destroyed) {
+                        lastNotifiedPackPath = null
+                        lastNotifiedLangCode = null
+                        val lang = activeLanguageLocked
+                        if (lang != null) {
+                            syncDownloadOrReadyState(lang)
+                        }
+                    }
+                }
+            }
+        }
 
         scope.launch {
             try {
@@ -190,6 +207,7 @@ class LanguageSessionCoordinator(
     fun destroy() {
         destroyed = true
         CaptureRepository.onLanguageConfigChanged = null
+        ModelDownloadManager.onPackDeleted = null
         monitorJob?.cancel()
         monitorJob = null
         scope.cancel()
@@ -355,10 +373,12 @@ class LanguageSessionCoordinator(
         }
 
         val activeDownload = modelState.downloads[resolved.pack.fileName]
+        val isDeletedByUser = ModelDownloadManager.isRecentlyDeletedByUser(resolved.pack.fileName)
         val shouldAutoResumeRecoveredPartial =
             activeDownload?.stage == DownloadStage.PAUSED &&
                 !ModelDownloadManager.isPausedByUser(resolved.pack.fileName)
-        if ((activeDownload == null || shouldAutoResumeRecoveredPartial) &&
+        if (!isDeletedByUser &&
+            (activeDownload == null || shouldAutoResumeRecoveredPartial) &&
             modelState.autoDownloadMissingModel
         ) {
             ModelDownloadManager.startDownload(context, resolved.pack)
@@ -402,6 +422,8 @@ class LanguageSessionCoordinator(
                     "Download failed: ${latestDownload.errorMessage ?: "Network error"}"
                 latestDownload?.stage == DownloadStage.PAUSED ->
                     "Download paused (${(latestDownload.progressFraction * 100).toInt()}%) — tap Resume"
+                isDeletedByUser ->
+                    "Model deleted (tap Get in Select Language to re-download)"
                 else -> "Pack ${resolved.pack.fileName} (${resolved.pack.sizeMiB} MiB) required"
             }
             CaptureRepository.updateLanguageState(

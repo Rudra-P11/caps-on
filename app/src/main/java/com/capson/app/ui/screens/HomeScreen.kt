@@ -70,6 +70,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.capson.app.BuildConfig
 import com.capson.app.audio.CaptureRepository
+import com.capson.app.audio.CaptionWordFormatter
 import com.capson.app.audio.CaptureService
 import com.capson.app.audio.CaptureSourceMode
 import com.capson.app.audio.CaptureState
@@ -156,6 +157,7 @@ fun HomeScreen(
                 ModelDownloadManager.startDownload(context, pack)
             },
             onPauseDownload = { pack -> ModelDownloadManager.pauseOrCancelDownload(context, pack.fileName) },
+            onDeletePack = { pack -> ModelDownloadManager.deletePackOrPartial(context, pack) },
             onDismiss = { showLanguageSelector = false }
         )
     }
@@ -526,16 +528,22 @@ private fun AudioCaptureCard(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             if (cap.hasAnyCaptionText) {
+                                val provisional = listOf(cap.partialOpenText, cap.partialTailText)
+                                    .filter { it.isNotEmpty() }
+                                    .joinToString(" ")
+                                val committedBudget = (135 - provisional.length - 1).coerceAtLeast(24)
+                                val trimmedCommitted = if (cap.committedTailText.isNotEmpty()) {
+                                    CaptionWordFormatter.tailWindow(cap.committedTailText, maxChars = committedBudget)
+                                } else {
+                                    ""
+                                }
                                 Text(
                                     text = buildAnnotatedString {
-                                        if (cap.committedTailText.isNotEmpty()) {
-                                            append(cap.committedTailText)
+                                        if (trimmedCommitted.isNotEmpty()) {
+                                            append(trimmedCommitted)
                                         }
-                                        val provisional = listOf(cap.partialOpenText, cap.partialTailText)
-                                            .filter { it.isNotEmpty() }
-                                            .joinToString(" ")
                                         if (provisional.isNotEmpty()) {
-                                            if (cap.committedTailText.isNotEmpty()) append(" ")
+                                            if (trimmedCommitted.isNotEmpty()) append(" ")
                                             withStyle(
                                                 SpanStyle(
                                                     fontStyle = FontStyle.Italic,
@@ -546,7 +554,8 @@ private fun AudioCaptureCard(
                                             }
                                         }
                                     },
-                                    style = MaterialTheme.typography.bodyMedium
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 3
                                 )
                             } else if (cap.asrError != null) {
                                 Text(

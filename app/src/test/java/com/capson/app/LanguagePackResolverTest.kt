@@ -43,6 +43,14 @@ class LanguagePackResolverTest {
     }
 
     @Test
+    fun orderedLanguageCodesStartsWithEnglishDefaultThenAlphabetical() {
+        val ordered = MilestoneRegistry.orderedLanguageCodes
+        assertEquals("en", ordered.first())
+        val restNames = ordered.drop(1).map { MilestoneRegistry.displayNameForLanguage(it).lowercase() }
+        assertEquals(restNames.sorted(), restNames)
+    }
+
+    @Test
     fun languageSessionFormatterHandlesPercentCharactersSafely() {
         val ready = LanguageSessionFormatter.formatReadyStatus(
             prefix = "Detected English (94%)",

@@ -12,8 +12,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -45,12 +49,13 @@ fun LanguageSelectorDialog(
     onSelectManualLanguage: (String) -> Unit,
     onDownloadPackForLanguage: (code: String, pack: TinyAsrPackEntry) -> Unit = { _, _ -> },
     onPauseDownload: (TinyAsrPackEntry) -> Unit = {},
+    onDeletePack: (TinyAsrPackEntry) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     var search by remember { mutableStateOf("") }
     val allCodes = remember(search) {
         val q = search.trim().lowercase()
-        MilestoneRegistry.allCandidateCodes.filter { code ->
+        MilestoneRegistry.orderedLanguageCodes.filter { code ->
             q.isEmpty() ||
                 code.lowercase().contains(q) ||
                 MilestoneRegistry.displayNameForLanguage(code).lowercase().contains(q)
@@ -92,7 +97,7 @@ fun LanguageSelectorDialog(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Detects spoken language automatically and reuses or downloads the needed pack",
+                            text = "Detects spoken language automatically and downloads only if needed",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -161,14 +166,23 @@ fun LanguageSelectorDialog(
                                         .weight(1f)
                                         .padding(end = 6.dp)
                                 ) {
+                                    val defaultTag = if (code.equals("en", ignoreCase = true)) " • Default" else ""
                                     Text(
-                                        text = "${MilestoneRegistry.displayNameForLanguage(code)} ($code)",
+                                        text = "${MilestoneRegistry.displayNameForLanguage(code)} ($code)$defaultTag",
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Medium
                                     )
                                     val packInfo = when {
                                         resolved == null -> "No pack"
-                                        resolved.isAlreadyInstalled -> "Installed (${resolved.pack.tzfFileName})"
+                                        resolved.isAlreadyInstalled -> {
+                                            if (resolved.pack.fileName == "en-es-it-pt.tzf.gz" &&
+                                                !code.equals("en", ignoreCase = true)
+                                            ) {
+                                                "Installed (shares English pack ${resolved.pack.tzfFileName})"
+                                            } else {
+                                                "Installed (${resolved.pack.tzfFileName})"
+                                            }
+                                        }
                                         download?.stage == DownloadStage.QUEUED -> "Preparing download..."
                                         download?.stage == DownloadStage.DOWNLOADING ->
                                             "Downloading ${(download.progressFraction * 100).toInt()}% (${resolved.pack.sizeMiB} MiB)"
@@ -178,6 +192,8 @@ fun LanguageSelectorDialog(
                                             "Paused ${(download.progressFraction * 100).toInt()}% • ${resolved.pack.fileName}"
                                         download?.stage == DownloadStage.FAILED ->
                                             "Failed: ${download.errorMessage ?: "Network error"}"
+                                        code.equals("en", ignoreCase = true) ->
+                                            "${resolved.pack.fileName} (${resolved.pack.sizeMiB} MiB • tinyasr English pack)"
                                         else -> "${resolved.pack.fileName} (${resolved.pack.sizeMiB} MiB)"
                                     }
                                     Text(
@@ -190,8 +206,17 @@ fun LanguageSelectorDialog(
                                         }
                                     )
                                 }
-                                if (resolved != null && !resolved.isAlreadyInstalled && pack != null) {
+                                if (resolved != null && pack != null) {
                                     when {
+                                        resolved.isAlreadyInstalled -> {
+                                            IconButton(onClick = { onDeletePack(pack) }) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Delete,
+                                                    contentDescription = "Delete ${pack.fileName}",
+                                                    tint = MaterialTheme.colorScheme.error
+                                                )
+                                            }
+                                        }
                                         download?.stage == DownloadStage.DOWNLOADING -> {
                                             OutlinedButton(
                                                 onClick = { onPauseDownload(pack) },

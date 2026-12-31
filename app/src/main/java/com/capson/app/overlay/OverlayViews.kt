@@ -7,8 +7,10 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.text.Layout
 import android.text.SpannableStringBuilder
 import android.text.Spanned
+import android.text.StaticLayout
 import android.text.TextUtils
 import android.text.style.StyleSpan
 import android.util.TypedValue
@@ -432,7 +434,12 @@ class SubtitleOverlayView(
         allowDrag = state.isRepositionMode
         editHeaderRow.visibility = if (state.isRepositionMode) View.VISIBLE else View.GONE
 
-        applyCaptionStyle(style, captureState.isBlockedOrDrmSuspected, state.isRepositionMode, maxAllowedWidthPx)
+        val contentWidthPx = applyCaptionStyle(
+            style = style,
+            blockedSuspected = captureState.isBlockedOrDrmSuspected,
+            repositionMode = state.isRepositionMode,
+            maxAllowedWidthPx = maxAllowedWidthPx
+        )
 
         val cap = captureState.captionState
         val lang = captureState.languageState
@@ -463,7 +470,57 @@ class SubtitleOverlayView(
             state.isRepositionMode -> "Caption area unlocked — drag to desired spot"
             else -> ""
         }
-        subtitleCard.text = styledText
+
+        val displayText = if (style.autoLineWrap && styledText.isNotEmpty()) {
+            fitToMaxLines(
+                text = styledText,
+                maxLines = style.maxLines.coerceIn(1, 6),
+                contentWidthPx = contentWidthPx,
+                style = style
+            )
+        } else {
+            styledText
+        }
+
+        if (!TextUtils.equals(subtitleCard.text, displayText)) {
+            subtitleCard.text = displayText
+        }
+    }
+
+    private fun fitToMaxLines(
+        text: CharSequence,
+        maxLines: Int,
+        contentWidthPx: Int,
+        style: CaptionStyleConfig
+    ): CharSequence {
+        if (text.isEmpty() || maxLines <= 0 || contentWidthPx <= 0) return text
+        val layoutAlign = when (style.textAlignment) {
+            CaptionTextAlign.LEFT -> Layout.Alignment.ALIGN_NORMAL
+            CaptionTextAlign.CENTER -> Layout.Alignment.ALIGN_CENTER
+            CaptionTextAlign.RIGHT -> Layout.Alignment.ALIGN_OPPOSITE
+        }
+        var current: CharSequence = text
+        for (pass in 0 until 6) {
+            val layout = StaticLayout.Builder
+                .obtain(current, 0, current.length, subtitleCard.paint, contentWidthPx)
+                .setAlignment(layoutAlign)
+                .setLineSpacing(0f, style.lineSpacingMultiplier)
+                .setIncludePad(false)
+                .build()
+            if (layout.lineCount <= maxLines) {
+                return current
+            }
+            val firstVisibleLine = layout.lineCount - maxLines
+            var cutOffset = layout.getLineStart(firstVisibleLine)
+            while (cutOffset < current.length && (current[cutOffset] == ' ' || current[cutOffset] == '\n')) {
+                cutOffset++
+            }
+            if (cutOffset <= 0 || cutOffset >= current.length) {
+                return current
+            }
+            current = current.subSequence(cutOffset, current.length)
+        }
+        return current
     }
 
     private fun applyCaptionStyle(
@@ -471,7 +528,7 @@ class SubtitleOverlayView(
         blockedSuspected: Boolean,
         repositionMode: Boolean,
         maxAllowedWidthPx: Int
-    ) {
+    ): Int {
         val baseFamily = when (style.fontFamily) {
             CaptionFontFamily.SANS_SERIF -> Typeface.SANS_SERIF
             CaptionFontFamily.SERIF -> Typeface.SERIF
@@ -492,12 +549,12 @@ class SubtitleOverlayView(
 
         if (style.autoLineWrap) {
             subtitleCard.isSingleLine = false
-            subtitleCard.maxLines = style.maxLines
-            subtitleCard.ellipsize = TextUtils.TruncateAt.START
+            subtitleCard.maxLines = style.maxLines.coerceIn(1, 6)
+            subtitleCard.ellipsize = null
         } else {
             subtitleCard.isSingleLine = true
             subtitleCard.maxLines = 1
-            subtitleCard.ellipsize = TextUtils.TruncateAt.END
+            subtitleCard.ellipsize = TextUtils.TruncateAt.START
         }
 
         val resolvedTextColor = applyAlphaToColor(style.textColorArgb, style.textOpacity)
@@ -550,6 +607,7 @@ class SubtitleOverlayView(
             subtitleCard.minWidth = 0
         }
         subtitleCard.layoutParams = cardLp
+        return (targetMaxW - padH * 2).coerceAtLeast(context.dp(80))
     }
 
     private fun buildStyledCaptionSpan(

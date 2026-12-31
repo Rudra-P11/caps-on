@@ -232,6 +232,9 @@ class CaptureService : Service() {
                 context = applicationContext,
                 onModelReadyForAsr = { tzfFile, languageCode ->
                     asrEngine?.activateModel(tzfFile, languageCode)
+                },
+                onModelDeleted = { packFileName ->
+                    asrEngine?.unloadPack(packFileName)
                 }
             ).also { it.start() }
         }

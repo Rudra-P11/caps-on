@@ -36,7 +36,7 @@ class CaptionStyleAndFormatterTest {
         assertEquals(CaptionPositionPreset.BOTTOM, style.positionPreset)
         assertTrue(style.textShadowEnabled)
         assertTrue(style.autoLineWrap)
-        assertEquals(3, style.maxLines)
+        assertEquals(2, style.maxLines)
         assertTrue(style.effectiveBackgroundOpacity > 0.7f)
     }
 }

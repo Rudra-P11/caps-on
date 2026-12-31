@@ -86,6 +86,10 @@ object ModelDownloadManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val userPausedPacks = ConcurrentHashMap.newKeySet<String>()
+    private val recentlyDeletedPacks = ConcurrentHashMap.newKeySet<String>()
+
+    @Volatile
+    var onPackDeleted: ((packFileName: String) -> Unit)? = null
 
     @Volatile
     private var initialized = false
@@ -204,10 +208,17 @@ object ModelDownloadManager {
 
     fun isPausedByUser(fileName: String): Boolean = userPausedPacks.contains(fileName)
 
+    fun isRecentlyDeletedByUser(fileName: String): Boolean = recentlyDeletedPacks.contains(fileName)
+
+    fun clearDeletedMarks() {
+        recentlyDeletedPacks.clear()
+    }
+
     fun startDownload(context: Context, pack: TinyAsrPackEntry) {
         val appCtx = context.applicationContext
         ensureInitialized(appCtx)
         userPausedPacks.remove(pack.fileName)
+        recentlyDeletedPacks.remove(pack.fileName)
         if (_state.value.installedPacks.containsKey(pack.fileName)) {
             return
         }
@@ -301,6 +312,7 @@ object ModelDownloadManager {
     fun deletePackOrPartial(context: Context, pack: TinyAsrPackEntry) {
         val appCtx = context.applicationContext
         userPausedPacks.remove(pack.fileName)
+        recentlyDeletedPacks.add(pack.fileName)
         activeJobs[pack.fileName]?.cancel()
         activeJobs.remove(pack.fileName)
 
@@ -316,6 +328,7 @@ object ModelDownloadManager {
             current.copy(downloads = updatedDownloads, lastError = null)
         }
         refreshInstalledState(appCtx)
+        onPackDeleted?.invoke(pack.fileName)
     }
 
     fun getInstalledPack(fileName: String): InstalledPackInfo? =

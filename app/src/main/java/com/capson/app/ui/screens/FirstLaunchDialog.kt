@@ -34,13 +34,17 @@ fun FirstLaunchLanguageDialog(
     onSkipWithAutoDetect: () -> Unit
 ) {
     val starterPacks = remember { MilestoneRegistry.allPacks.filter { it.isSuggestedStarter } }
-    var selected by remember(initialSelectedPacks) { mutableStateOf(initialSelectedPacks) }
+    var selected by remember(initialSelectedPacks) {
+        mutableStateOf(
+            if (initialSelectedPacks.isEmpty()) setOf("en-es-it-pt.tzf.gz") else initialSelectedPacks
+        )
+    }
 
     AlertDialog(
         onDismissRequest = onSkipWithAutoDetect,
         title = {
             Text(
-                text = "Preferred Languages (Optional)",
+                text = "Default Language (Optional)",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold
             )
@@ -48,9 +52,8 @@ fun FirstLaunchLanguageDialog(
         text = {
             Column {
                 Text(
-                    text = "TinyLID, Silero VAD, and TinyPAR are bundled offline inside CapsOn. " +
-                        "You can bookmark speech packs you want installed first when pack downloading activates in Milestone 4, " +
-                        "or skip and let TinyLID auto-detect spoken languages on demand.",
+                    text = "English is set as the default language (TinyASR bundles English inside a single 30.7 MiB pack). " +
+                        "Bookmark any packs you want ready on the Models screen, or skip and download on demand anytime.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -63,6 +66,11 @@ fun FirstLaunchLanguageDialog(
                 ) {
                     items(starterPacks, key = { it.fileName }) { pack ->
                         val checked = selected.contains(pack.fileName)
+                        val title = if (pack.fileName == "en-es-it-pt.tzf.gz") {
+                            "English (Default • shared es/it/pt)"
+                        } else {
+                            pack.languagesLabel
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -88,7 +96,7 @@ fun FirstLaunchLanguageDialog(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = pack.languagesLabel,
+                                    text = title,
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium
                                 )
