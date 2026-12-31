@@ -60,6 +60,9 @@ object CaptionWordFormatter {
     fun tailWindow(text: String, maxChars: Int = 240): String {
         if (text.length <= maxChars) return text
         val start = text.length - maxChars
+        if (start > 0 && (text[start - 1] == ' ' || text[start - 1] == '\n')) {
+            return text.substring(start)
+        }
         val spaceBreak = text.indexOfAny(charArrayOf(' ', '\n'), startIndex = start)
         return if (spaceBreak in start until text.length - 1) {
             text.substring(spaceBreak + 1)
