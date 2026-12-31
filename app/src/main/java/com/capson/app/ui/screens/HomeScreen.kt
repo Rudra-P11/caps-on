@@ -90,6 +90,7 @@ import com.capson.app.audio.CaptionWordFormatter
 import com.capson.app.audio.CaptureRepository
 import com.capson.app.audio.CaptureService
 import com.capson.app.audio.CaptureSourceMode
+import com.capson.app.audio.CaptureState
 import com.capson.app.audio.CaptureStatus
 import com.capson.app.audio.LanguagePhase
 import com.capson.app.audio.LiveCaptionState
