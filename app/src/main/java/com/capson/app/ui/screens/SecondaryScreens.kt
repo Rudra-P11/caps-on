@@ -16,8 +16,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,7 +29,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.capson.app.BuildConfig
+import com.capson.app.audio.CaptureRepository
 import com.capson.app.models.CoreModelAssets
 import com.capson.app.models.MilestoneRegistry
 
@@ -83,7 +87,7 @@ fun ModelsScreen(
                         text = "• TinyLID (~3.7 MiB): Spoken language identification (78 languages)\n" +
                             "• Silero VAD (~1.8 MiB): Voice activity detection\n" +
                             "• TinyPAR (~0.7 MiB): Line & paragraph segmentation\n" +
-                            "Status: ${if (coreExtracted) "Extracted to app storage" else "Bundled in APK (extracts on first self-test)"}",
+                            "Status: ${if (coreExtracted) "Extracted to app storage" else "Bundled in APK (extracts on first use)"}",
                         style = MaterialTheme.typography.bodySmall
                     )
                     Spacer(modifier = Modifier.height(8.dp))
@@ -204,7 +208,17 @@ fun UpcomingMilestoneScreen(
 }
 
 @Composable
-fun SettingsScreen(onOpenLanguagePrompt: () -> Unit) {
+fun SettingsScreen(
+    onOpenLanguagePrompt: () -> Unit,
+    onOpenPermissionPopup: () -> Unit
+) {
+    val context = LocalContext.current
+    LaunchedEffect(Unit) {
+        CaptureRepository.ensureLoaded(context)
+    }
+    val captureState by CaptureRepository.state.collectAsStateWithLifecycle()
+    val settings = captureState.settings
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -214,7 +228,7 @@ fun SettingsScreen(onOpenLanguagePrompt: () -> Unit) {
         item {
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Settings & Platform Notes",
+                text = "Settings & Advanced Capture",
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold
             )
@@ -224,7 +238,78 @@ fun SettingsScreen(onOpenLanguagePrompt: () -> Unit) {
             Card {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "Build & Signing Identity",
+                        text = "Internal Audio Usages (AudioPlaybackCapture)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Choose which audio stream types CapsOn captures from other apps. Changes apply on next capture start.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    SettingToggleRow(
+                        title = "Media Playback (USAGE_MEDIA)",
+                        subtitle = "Videos, movies, streaming players, music, browsers",
+                        checked = settings.captureMediaUsage,
+                        onCheckedChange = { checked ->
+                            CaptureRepository.updateSettings(context) { it.copy(captureMediaUsage = checked) }
+                        }
+                    )
+                    SettingToggleRow(
+                        title = "Games (USAGE_GAME)",
+                        subtitle = "Game cutscenes, dialogue, and in-game audio",
+                        checked = settings.captureGameUsage,
+                        onCheckedChange = { checked ->
+                            CaptureRepository.updateSettings(context) { it.copy(captureGameUsage = checked) }
+                        }
+                    )
+                    SettingToggleRow(
+                        title = "Other App Audio (USAGE_UNKNOWN)",
+                        subtitle = "Apps that do not tag media or game audio attributes",
+                        checked = settings.captureUnknownUsage,
+                        onCheckedChange = { checked ->
+                            CaptureRepository.updateSettings(context) { it.copy(captureUnknownUsage = checked) }
+                        }
+                    )
+                }
+            }
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                )
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    SettingToggleRow(
+                        title = "Optional Microphone Fallback",
+                        subtitle = "Disabled by default. Uses the phone microphone instead of internal MediaProjection capture.",
+                        checked = settings.microphoneFallbackEnabled,
+                        onCheckedChange = { checked ->
+                            CaptureRepository.updateSettings(context) {
+                                it.copy(microphoneFallbackEnabled = checked)
+                            }
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Note: Microphone fallback only works when device speakers are audible to the microphone (not headphones) and may introduce room noise, echo/feedback, or lower caption accuracy.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        item {
+            Card {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = "Build & Onboarding",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -238,8 +323,13 @@ fun SettingsScreen(onOpenLanguagePrompt: () -> Unit) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(10.dp))
-                    OutlinedButton(onClick = onOpenLanguagePrompt) {
-                        Text("Re-open Starter Language Picker")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = onOpenPermissionPopup) {
+                            Text("Permission Setup")
+                        }
+                        OutlinedButton(onClick = onOpenLanguagePrompt) {
+                            Text("Starter Languages")
+                        }
                     }
                 }
             }
@@ -267,5 +357,37 @@ fun SettingsScreen(onOpenLanguagePrompt: () -> Unit) {
         }
 
         item { Spacer(modifier = Modifier.height(16.dp)) }
+    }
+}
+
+@Composable
+private fun SettingToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange
+        )
     }
 }

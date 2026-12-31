@@ -24,6 +24,8 @@ data class CoreAssetSelfTestResult(
 )
 
 object TinyAsrNative {
+    const val VAD_CHUNK_SAMPLES = 512
+
     private var loadError: String? = null
 
     val isLibraryLoaded: Boolean
@@ -46,6 +48,11 @@ object TinyAsrNative {
         lidPath: String,
         paraPath: String
     ): String
+
+    private external fun nativeVadCreate(vadPath: String): Long
+    private external fun nativeVadReset(handle: Long)
+    private external fun nativeVadProcess(handle: Long, samples: FloatArray): Float
+    private external fun nativeVadDestroy(handle: Long)
 
     fun getEngineInfo(): Result<EngineInfo> {
         loadError?.let { return Result.failure(IllegalStateException("Native library unavailable: $it")) }
@@ -95,6 +102,30 @@ object TinyAsrNative {
                 ok = false,
                 errorMessage = t.message ?: t.javaClass.simpleName
             )
+        }
+    }
+
+    fun createVadSession(vadPath: String): Long {
+        if (!isLibraryLoaded) return 0L
+        return nativeVadCreate(vadPath)
+    }
+
+    fun resetVadSession(handle: Long) {
+        if (handle != 0L && isLibraryLoaded) {
+            nativeVadReset(handle)
+        }
+    }
+
+    fun processVadChunk(handle: Long, samples512: FloatArray): Float {
+        if (handle == 0L || !isLibraryLoaded || samples512.size != VAD_CHUNK_SAMPLES) {
+            return -1f
+        }
+        return nativeVadProcess(handle, samples512)
+    }
+
+    fun destroyVadSession(handle: Long) {
+        if (handle != 0L && isLibraryLoaded) {
+            nativeVadDestroy(handle)
         }
     }
 }

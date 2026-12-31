@@ -33,7 +33,7 @@ object MilestoneRegistry {
             number = 3,
             title = "Internal Audio Playback Capture Service",
             summary = "MediaProjection foreground service, 16 kHz mono float32 resampler, silence/DRM-blocked detection, and optional mic fallback.",
-            isComplete = false
+            isComplete = true
         ),
         MilestoneItem(
             number = 4,

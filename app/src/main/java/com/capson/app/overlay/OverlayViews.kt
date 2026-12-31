@@ -14,6 +14,8 @@ import android.view.ViewConfiguration
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.capson.app.audio.CaptureState
+import com.capson.app.audio.CaptureStatus
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -58,23 +60,34 @@ class FloatingBubbleView(
             labelView,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
         )
-        applyVisualState(isCaptionVisible = true, isRepositionMode = false, opacity = 0.92f)
+        applyVisualState(
+            overlayState = OverlayState(),
+            captureState = CaptureState()
+        )
     }
 
-    fun applyVisualState(isCaptionVisible: Boolean, isRepositionMode: Boolean, opacity: Float) {
+    fun applyVisualState(overlayState: OverlayState, captureState: CaptureState) {
         val fillColor = when {
-            isRepositionMode -> Color.parseColor("#D97706")
-            isCaptionVisible -> Color.parseColor("#1D4ED8")
+            overlayState.isRepositionMode -> Color.parseColor("#D97706")
+            captureState.status == CaptureStatus.BLOCKED_OR_SILENT -> Color.parseColor("#DC2626")
+            captureState.status == CaptureStatus.CAPTURING && captureState.vadSpeechProb >= 0.5f ->
+                Color.parseColor("#059669")
+            captureState.status == CaptureStatus.CAPTURING -> Color.parseColor("#2563EB")
+            captureState.status == CaptureStatus.PAUSED -> Color.parseColor("#B45309")
+            overlayState.isCaptionVisible -> Color.parseColor("#1D4ED8")
             else -> Color.parseColor("#334155")
         }
         val strokeColor = when {
-            isRepositionMode -> Color.parseColor("#FDE68A")
-            isCaptionVisible -> Color.parseColor("#93C5FD")
+            overlayState.isRepositionMode -> Color.parseColor("#FDE68A")
+            captureState.status == CaptureStatus.BLOCKED_OR_SILENT -> Color.parseColor("#FCA5A5")
+            captureState.status == CaptureStatus.CAPTURING && captureState.vadSpeechProb >= 0.5f ->
+                Color.parseColor("#6EE7B7")
+            overlayState.isCaptionVisible -> Color.parseColor("#93C5FD")
             else -> Color.parseColor("#64748B")
         }
         bgDrawable.setColor(fillColor)
         bgDrawable.setStroke(context.dp(2), strokeColor)
-        alpha = opacity.coerceIn(0.35f, 1f)
+        alpha = overlayState.bubbleOpacity.coerceIn(0.35f, 1f)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -129,6 +142,8 @@ class FloatingBubbleView(
 @SuppressLint("ViewConstructor")
 class QuickControlPanelView(
     context: Context,
+    private val onStartOrTogglePauseCapture: () -> Unit,
+    private val onStopCapture: () -> Unit,
     private val onTogglePreview: () -> Unit,
     private val onToggleCaptions: () -> Unit,
     private val onToggleReposition: () -> Unit,
@@ -139,6 +154,8 @@ class QuickControlPanelView(
 ) : LinearLayout(context) {
 
     private val subtitleLabel: TextView
+    private val capturePrimaryButton: TextView
+    private val captureStopButton: TextView
     private val previewButton: TextView
     private val captionsButton: TextView
     private val repositionButton: TextView
@@ -187,9 +204,14 @@ class QuickControlPanelView(
         }
         addView(subtitleLabel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
+        capturePrimaryButton = createMenuItem("Start Audio Capture", onStartOrTogglePauseCapture, Color.parseColor("#93C5FD"))
+        captureStopButton = createMenuItem("Stop Audio Capture", onStopCapture, Color.parseColor("#FDE68A"))
         previewButton = createMenuItem("", onTogglePreview)
         captionsButton = createMenuItem("", onToggleCaptions)
         repositionButton = createMenuItem("", onToggleReposition)
+
+        addView(capturePrimaryButton)
+        addView(captureStopButton)
         addView(previewButton)
         addView(captionsButton)
         addView(repositionButton)
@@ -208,7 +230,7 @@ class QuickControlPanelView(
             setTextColor(accentColor)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setPadding(context.dp(8), context.dp(8), context.dp(8), context.dp(8))
-            minimumWidth = context.dp(188)
+            minimumWidth = context.dp(196)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = context.dp(8).toFloat()
@@ -221,13 +243,30 @@ class QuickControlPanelView(
         }
     }
 
-    fun bind(state: OverlayState) {
+    fun bind(state: OverlayState, captureState: CaptureState) {
         subtitleLabel.text = when {
             state.isRepositionMode -> "Reposition Mode (Drag subtitle box)"
-            state.isCaptionVisible && state.isPreviewTextVisible -> "Overlay Preview Active (M3 Audio Next)"
-            state.isCaptionVisible -> "Overlay Ready (Preview hidden)"
+            captureState.isRunning || captureState.status == CaptureStatus.REQUESTING_CONSENT ->
+                captureState.statusMessage
+            state.isCaptionVisible && state.isPreviewTextVisible -> "Overlay Preview Ready"
+            state.isCaptionVisible -> "Overlay Ready"
             else -> "Captions Hidden"
         }
+
+        capturePrimaryButton.text = when (captureState.status) {
+            CaptureStatus.CAPTURING, CaptureStatus.BLOCKED_OR_SILENT -> "Pause Capture"
+            CaptureStatus.PAUSED -> "Resume Capture"
+            CaptureStatus.REQUESTING_CONSENT -> "Waiting for Consent..."
+            CaptureStatus.IDLE, CaptureStatus.ERROR ->
+                if (captureState.settings.microphoneFallbackEnabled) {
+                    "Start Mic Fallback Capture"
+                } else {
+                    "Start Audio Capture"
+                }
+        }
+        captureStopButton.visibility = if (captureState.isRunning) View.VISIBLE else View.GONE
+        previewButton.visibility = if (captureState.isRunning) View.GONE else View.VISIBLE
+
         previewButton.text = if (state.isPreviewTextVisible) "Hide Sample Preview" else "Show Sample Preview"
         captionsButton.text = if (state.isCaptionVisible) "Hide Caption Overlay" else "Show Caption Overlay"
         repositionButton.text = if (state.isRepositionMode) "Lock Caption Position" else "Move Caption Position"
@@ -319,19 +358,32 @@ class SubtitleOverlayView(
         addView(subtitleCard, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
     }
 
-    fun bind(state: OverlayState, maxCardWidthPx: Int) {
+    fun bind(state: OverlayState, captureState: CaptureState, maxCardWidthPx: Int) {
         allowDrag = state.isRepositionMode
         editHeaderRow.visibility = if (state.isRepositionMode) View.VISIBLE else View.GONE
 
-        cardBackground.setColor(Color.parseColor("#C2090D16"))
-        if (state.isRepositionMode) {
-            cardBackground.setStroke(context.dp(2), Color.parseColor("#60A5FA"))
+        val bgColor = if (captureState.isBlockedOrDrmSuspected) {
+            Color.parseColor("#D97F1D1D")
         } else {
-            cardBackground.setStroke(0, Color.TRANSPARENT)
+            Color.parseColor("#C2090D16")
+        }
+        cardBackground.setColor(bgColor)
+        when {
+            state.isRepositionMode -> cardBackground.setStroke(context.dp(2), Color.parseColor("#60A5FA"))
+            captureState.isBlockedOrDrmSuspected -> cardBackground.setStroke(context.dp(1), Color.parseColor("#FCA5A5"))
+            else -> cardBackground.setStroke(0, Color.TRANSPARENT)
         }
 
         subtitleCard.maxWidth = maxCardWidthPx.coerceAtLeast(context.dp(180))
         subtitleCard.text = when {
+            captureState.status == CaptureStatus.BLOCKED_OR_SILENT ->
+                "Audio capture blocked by active app or DRM (silence received)"
+            captureState.status == CaptureStatus.PAUSED ->
+                "Capture paused • Permission kept alive (tap Resume)"
+            captureState.status == CaptureStatus.CAPTURING ->
+                "${captureState.statusMessage} • Live transcription arrives in M5"
+            captureState.status == CaptureStatus.REQUESTING_CONSENT ->
+                "Waiting for Android screen/audio capture consent..."
             state.isPreviewTextVisible -> state.activeSubtitleText
             state.isRepositionMode -> "Caption box position unlocked — drag anywhere"
             else -> ""

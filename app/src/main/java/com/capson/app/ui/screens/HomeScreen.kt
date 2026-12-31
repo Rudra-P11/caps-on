@@ -21,10 +21,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Visibility
@@ -37,6 +39,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -60,6 +63,11 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.capson.app.BuildConfig
+import com.capson.app.audio.CaptureRepository
+import com.capson.app.audio.CaptureService
+import com.capson.app.audio.CaptureSourceMode
+import com.capson.app.audio.CaptureState
+import com.capson.app.audio.CaptureStatus
 import com.capson.app.models.CoreModelAssets
 import com.capson.app.models.DeviceCompatibility
 import com.capson.app.models.DeviceCompatibilitySnapshot
@@ -73,11 +81,13 @@ import com.capson.app.overlay.OverlayState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 @Composable
 fun HomeScreen(
     preferredPacks: Set<String>,
-    onOpenLanguagePrompt: () -> Unit
+    onOpenLanguagePrompt: () -> Unit,
+    onOpenPermissionPopup: () -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -85,9 +95,11 @@ fun HomeScreen(
 
     LaunchedEffect(Unit) {
         OverlayRepository.ensureLoaded(context)
+        CaptureRepository.ensureLoaded(context)
     }
 
     val overlayState by OverlayRepository.state.collectAsStateWithLifecycle()
+    val captureState by CaptureRepository.state.collectAsStateWithLifecycle()
     var deviceSnapshot by remember { mutableStateOf(DeviceCompatibility.inspect(context)) }
     val engineInfoResult = remember { TinyAsrNative.getEngineInfo() }
     var isTestingEngine by remember { mutableStateOf(false) }
@@ -186,13 +198,27 @@ fun HomeScreen(
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = "Offline on-device live captions powered by TinyASR & TinyLID. " +
-                            "Milestone 2 adds guided permission setup, the persistent floating control bubble, " +
-                            "and the locked/repositionable subtitle overlay.",
+                            "Milestone 3 adds real-time MediaProjection internal audio capture, " +
+                            "16 kHz resampling, live Silero VAD speech detection, and DRM/blocked silence detection.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                 }
             }
+        }
+
+        item {
+            AudioCaptureCard(
+                captureState = captureState,
+                deviceSnapshot = deviceSnapshot,
+                onRequestAudioPermission = {
+                    recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                },
+                onStartCapture = { CaptureService.startRequestedMode(context) },
+                onPauseCapture = { CaptureService.pause(context) },
+                onResumeCapture = { CaptureService.resume(context) },
+                onStopCapture = { CaptureService.stop(context) }
+            )
         }
 
         item {
@@ -221,6 +247,7 @@ fun HomeScreen(
             PermissionsOnboardingCard(
                 deviceSnapshot = deviceSnapshot,
                 preferredPacksCount = preferredPacks.size,
+                onOpenPermissionPopup = onOpenPermissionPopup,
                 onRequestOverlay = { DeviceCompatibility.openOverlaySettings(context) },
                 onRequestRecordAudio = {
                     recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -230,8 +257,8 @@ fun HomeScreen(
                         notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                     }
                 },
+                onRequestBatteryPopup = { DeviceCompatibility.requestIgnoreBatteryOptimizations(context) },
                 onOpenAppBatteryDetails = { DeviceCompatibility.openAppDetailsSettings(context) },
-                onOpenBatteryList = { DeviceCompatibility.openBatteryOptimizationSettings(context) },
                 onOpenLanguagePrompt = onOpenLanguagePrompt
             )
         }
@@ -300,6 +327,193 @@ fun HomeScreen(
     }
 }
 
+@Composable
+private fun AudioCaptureCard(
+    captureState: CaptureState,
+    deviceSnapshot: DeviceCompatibilitySnapshot,
+    onRequestAudioPermission: () -> Unit,
+    onStartCapture: () -> Unit,
+    onPauseCapture: () -> Unit,
+    onResumeCapture: () -> Unit,
+    onStopCapture: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = if (captureState.isBlockedOrDrmSuspected) {
+                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+            } else {
+                MaterialTheme.colorScheme.surface
+            }
+        )
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.GraphicEq,
+                    contentDescription = null,
+                    tint = if (captureState.isBlockedOrDrmSuspected) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    }
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Internal Audio Capture & Live VAD",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = captureState.statusMessage,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (captureState.isBlockedOrDrmSuspected) {
+                    MaterialTheme.colorScheme.onErrorContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            )
+
+            if (captureState.isBlockedOrDrmSuspected) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "The active player appears to restrict internal capture or use DRM (Android is returning silent PCM). " +
+                        "You can optionally enable Microphone Fallback in Settings if audio is playing aloud over speakers.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer
+                )
+            }
+
+            if (captureState.isRunning) {
+                Spacer(modifier = Modifier.height(10.dp))
+                val sourceLabel = if (captureState.activeSourceMode == CaptureSourceMode.MICROPHONE_FALLBACK) {
+                    "Microphone fallback"
+                } else {
+                    "Internal playback (MediaProjection)"
+                }
+                StatusRow("Source", sourceLabel)
+                StatusRow(
+                    "Stream Format",
+                    "${captureState.inputSampleRateHz} Hz (${captureState.inputChannels} ch) → 16000 Hz mono f32"
+                )
+                StatusRow(
+                    "15s Ring Buffer",
+                    String.format(Locale.US, "%.1f / 15.0 s cached in RAM", captureState.bufferedSeconds)
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Audio Level (RMS)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                LinearProgressIndicator(
+                    progress = { (captureState.rmsLevel * 4f).coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp)
+                )
+
+                Text(
+                    text = "Silero VAD Speech Probability: ${(captureState.vadSpeechProb * 100).toInt()}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                LinearProgressIndicator(
+                    progress = { captureState.vadSpeechProb.coerceIn(0f, 1f) },
+                    color = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp)
+                )
+            }
+
+            captureState.lastError?.let { err ->
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!deviceSnapshot.hasRecordAudioPermission) {
+                    Button(onClick = onRequestAudioPermission) {
+                        Text("Grant Audio Permission")
+                    }
+                } else {
+                    when (captureState.status) {
+                        CaptureStatus.IDLE, CaptureStatus.ERROR -> {
+                            Button(onClick = onStartCapture) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    if (captureState.settings.microphoneFallbackEnabled) {
+                                        "Start Mic Fallback"
+                                    } else {
+                                        "Start Audio Capture"
+                                    }
+                                )
+                            }
+                        }
+                        CaptureStatus.REQUESTING_CONSENT -> {
+                            Button(onClick = {}, enabled = false) {
+                                Text("Waiting for Consent...")
+                            }
+                        }
+                        CaptureStatus.CAPTURING, CaptureStatus.BLOCKED_OR_SILENT -> {
+                            OutlinedButton(onClick = onPauseCapture) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Pause,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Pause")
+                            }
+                            Button(
+                                onClick = onStopCapture,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.error
+                                )
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Stop,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Stop")
+                            }
+                        }
+                        CaptureStatus.PAUSED -> {
+                            Button(onClick = onResumeCapture) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Resume")
+                            }
+                            OutlinedButton(onClick = onStopCapture) {
+                                Text("Stop")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun OverlayControlCard(
@@ -339,11 +553,11 @@ private fun OverlayControlCard(
                     !deviceSnapshot.canStartOverlay ->
                         "Grant Display over other apps first to launch the floating bubble and subtitle box."
                     !overlayState.isOverlayServiceRunning ->
-                        "Ready. Start the overlay, switch into any video app, and tap the floating CC bubble to test controls or unlock subtitle positioning."
+                        "Start the overlay bubble so you can launch/pause audio capture directly inside any video app."
                     overlayState.isRepositionMode ->
                         "Reposition mode unlocked: drag the subtitle box over any app, then tap Lock."
                     overlayState.isCaptionVisible ->
-                        "Overlay running (locked pass-through mode — touches pass directly to video controls underneath)."
+                        "Overlay running (locked pass-through mode)."
                     else ->
                         "Floating button active (caption overlay temporarily hidden)."
                 },
@@ -464,11 +678,12 @@ private fun OverlayControlCard(
 private fun PermissionsOnboardingCard(
     deviceSnapshot: DeviceCompatibilitySnapshot,
     preferredPacksCount: Int,
+    onOpenPermissionPopup: () -> Unit,
     onRequestOverlay: () -> Unit,
     onRequestRecordAudio: () -> Unit,
     onRequestNotifications: () -> Unit,
+    onRequestBatteryPopup: () -> Unit,
     onOpenAppBatteryDetails: () -> Unit,
-    onOpenBatteryList: () -> Unit,
     onOpenLanguagePrompt: () -> Unit
 ) {
     Card(
@@ -477,12 +692,20 @@ private fun PermissionsOnboardingCard(
         )
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Text(
-                text = "Permissions & Device Setup",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
-            )
-            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Permissions & Device Setup",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                TextButton(onClick = onOpenPermissionPopup) {
+                    Text("Setup Popup")
+                }
+            }
             StatusRow(
                 label = "Device",
                 value = "${deviceSnapshot.manufacturer} ${deviceSnapshot.model} (Android ${deviceSnapshot.androidRelease}, API ${deviceSnapshot.sdkInt})"
@@ -497,7 +720,7 @@ private fun PermissionsOnboardingCard(
                 isPositive = deviceSnapshot.supportsArm64
             )
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             PermissionActionRow(
                 title = "Display over other apps",
                 subtitle = "Required for floating CC button & subtitle overlay",
@@ -507,7 +730,7 @@ private fun PermissionsOnboardingCard(
             )
             PermissionActionRow(
                 title = "Audio capture permission",
-                subtitle = "Required by Android for internal playback capture (M3); mic is never used unless enabled",
+                subtitle = "Required by Android for internal playback capture",
                 granted = deviceSnapshot.hasRecordAudioPermission,
                 actionLabel = "Grant",
                 onAction = onRequestRecordAudio
@@ -515,7 +738,7 @@ private fun PermissionsOnboardingCard(
             if (deviceSnapshot.requiresNotificationRuntimePermission) {
                 PermissionActionRow(
                     title = "Notifications (Android 13+)",
-                    subtitle = "Shows persistent overlay & capture controls",
+                    subtitle = "Shows persistent capture & overlay controls",
                     granted = deviceSnapshot.hasNotificationPermission,
                     actionLabel = "Grant",
                     onAction = onRequestNotifications
@@ -534,28 +757,21 @@ private fun PermissionsOnboardingCard(
                 isPositive = deviceSnapshot.isIgnoringBatteryOptimizations
             )
 
-            if (deviceSnapshot.isSamsungDevice) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Samsung One UI Tip: Open App Info → Battery → select Unrestricted so long video sessions do not pause CapsOn.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = onOpenAppBatteryDetails) {
-                    Icon(
-                        imageVector = Icons.Rounded.BatteryChargingFull,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("App Battery Info")
+                if (!deviceSnapshot.isIgnoringBatteryOptimizations) {
+                    OutlinedButton(onClick = onRequestBatteryPopup) {
+                        Icon(
+                            imageVector = Icons.Rounded.BatteryChargingFull,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Allow Background")
+                    }
                 }
-                OutlinedButton(onClick = onOpenBatteryList) {
-                    Text("Battery List")
+                OutlinedButton(onClick = onOpenAppBatteryDetails) {
+                    Text("App Battery Info")
                 }
             }
             Spacer(modifier = Modifier.height(6.dp))

@@ -1,6 +1,7 @@
 package com.capson.app.models
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -26,6 +27,9 @@ data class DeviceCompatibilitySnapshot(
 ) {
     val canStartOverlay: Boolean
         get() = hasOverlayPermission
+
+    val areCorePermissionsGranted: Boolean
+        get() = hasOverlayPermission && hasRecordAudioPermission && hasNotificationPermission
 }
 
 object DeviceCompatibility {
@@ -70,6 +74,16 @@ object DeviceCompatibility {
         context.startActivity(intent)
     }
 
+    @SuppressLint("BatteryLife")
+    fun requestIgnoreBatteryOptimizations(context: Context) {
+        val intent = Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:${context.packageName}")
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(intent) }
+            .onFailure { openBatteryOptimizationSettings(context) }
+    }
+
     fun openBatteryOptimizationSettings(context: Context) {
         val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -92,12 +106,17 @@ class OnboardingPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_COMPLETED_FIRST_LAUNCH, false)
         set(value) = prefs.edit().putBoolean(KEY_COMPLETED_FIRST_LAUNCH, value).apply()
 
+    var hasDismissedStartupPermissionPopup: Boolean
+        get() = prefs.getBoolean(KEY_DISMISSED_PERMISSION_POPUP, false)
+        set(value) = prefs.edit().putBoolean(KEY_DISMISSED_PERMISSION_POPUP, value).apply()
+
     var preferredPackFiles: Set<String>
         get() = prefs.getStringSet(KEY_PREFERRED_PACKS, emptySet()).orEmpty()
         set(value) = prefs.edit().putStringSet(KEY_PREFERRED_PACKS, value.toSet()).apply()
 
     companion object {
         private const val KEY_COMPLETED_FIRST_LAUNCH = "completed_first_launch"
+        private const val KEY_DISMISSED_PERMISSION_POPUP = "dismissed_permission_popup"
         private const val KEY_PREFERRED_PACKS = "preferred_pack_files"
     }
 }

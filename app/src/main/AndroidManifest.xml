@@ -14,9 +14,14 @@
     <!-- Persistent capture notification (Android 13+) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- Foreground overlay control service (Android 14+ requires specialUse type for persistent overlay controls) -->
+    <!-- Allows 1-tap system dialog for unrestricted background running on Samsung / OEM devices -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <!-- Foreground overlay & capture service permissions -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
 
     <application
         android:allowBackup="true"
@@ -36,6 +41,13 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".audio.MediaProjectionConsentActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.CapsOn.Translucent" />
+
         <service
             android:name=".overlay.OverlayService"
             android:exported="false"
@@ -44,6 +56,11 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Maintains a user-initiated floating control button and subtitle overlay above other apps during live captioning." />
         </service>
+
+        <service
+            android:name=".audio.CaptureService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection|microphone" />
     </application>
 
 </manifest>

@@ -1,9 +1,13 @@
 package com.capson.app
 
+import android.Manifest
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -19,20 +23,27 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.capson.app.models.DeviceCompatibility
 import com.capson.app.models.OnboardingPreferences
 import com.capson.app.ui.screens.FirstLaunchLanguageDialog
 import com.capson.app.ui.screens.HomeScreen
 import com.capson.app.ui.screens.ModelsScreen
+import com.capson.app.ui.screens.PermissionSetupDialog
 import com.capson.app.ui.screens.SettingsScreen
 import com.capson.app.ui.screens.UpcomingMilestoneScreen
 import com.capson.app.ui.theme.CapsOnTheme
@@ -63,31 +74,89 @@ private enum class TopDestination(
 
 @Composable
 private fun CapsOnApp() {
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val onboardingPrefs = remember { OnboardingPreferences(context) }
-    var showFirstLaunchDialog by remember {
-        mutableStateOf(!onboardingPrefs.hasCompletedFirstLaunchPrompt)
+
+    var deviceSnapshot by remember { mutableStateOf(DeviceCompatibility.inspect(context)) }
+    var showPermissionPopup by remember {
+        mutableStateOf(
+            !deviceSnapshot.areCorePermissionsGranted &&
+                !onboardingPrefs.hasDismissedStartupPermissionPopup
+        )
+    }
+    var showLanguageDialog by remember {
+        mutableStateOf(
+            !showPermissionPopup && !onboardingPrefs.hasCompletedFirstLaunchPrompt
+        )
     }
     var preferredPacks by remember {
         mutableStateOf(onboardingPrefs.preferredPackFiles)
+    }
+
+    val recordAudioLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        deviceSnapshot = DeviceCompatibility.inspect(context)
+    }
+
+    val notificationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        deviceSnapshot = DeviceCompatibility.inspect(context)
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                deviceSnapshot = DeviceCompatibility.inspect(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
 
-    if (showFirstLaunchDialog) {
+    if (showPermissionPopup) {
+        PermissionSetupDialog(
+            snapshot = deviceSnapshot,
+            onGrantRecordAudio = {
+                recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            },
+            onGrantNotifications = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            },
+            onGrantOverlay = {
+                DeviceCompatibility.openOverlaySettings(context)
+            },
+            onRequestBatteryUnrestricted = {
+                DeviceCompatibility.requestIgnoreBatteryOptimizations(context)
+            },
+            onDismiss = {
+                onboardingPrefs.hasDismissedStartupPermissionPopup = true
+                showPermissionPopup = false
+                if (!onboardingPrefs.hasCompletedFirstLaunchPrompt) {
+                    showLanguageDialog = true
+                }
+            }
+        )
+    } else if (showLanguageDialog) {
         FirstLaunchLanguageDialog(
             initialSelectedPacks = preferredPacks,
             onConfirmSelection = { chosen ->
                 onboardingPrefs.preferredPackFiles = chosen
                 onboardingPrefs.hasCompletedFirstLaunchPrompt = true
                 preferredPacks = chosen
-                showFirstLaunchDialog = false
+                showLanguageDialog = false
             },
             onSkipWithAutoDetect = {
                 onboardingPrefs.hasCompletedFirstLaunchPrompt = true
-                showFirstLaunchDialog = false
+                showLanguageDialog = false
             }
         )
     }
@@ -121,13 +190,14 @@ private fun CapsOnApp() {
                 composable(TopDestination.Home.route) {
                     HomeScreen(
                         preferredPacks = preferredPacks,
-                        onOpenLanguagePrompt = { showFirstLaunchDialog = true }
+                        onOpenLanguagePrompt = { showLanguageDialog = true },
+                        onOpenPermissionPopup = { showPermissionPopup = true }
                     )
                 }
                 composable(TopDestination.Models.route) {
                     ModelsScreen(
                         preferredPacks = preferredPacks,
-                        onEditPreferredPacks = { showFirstLaunchDialog = true }
+                        onEditPreferredPacks = { showLanguageDialog = true }
                     )
                 }
                 composable(TopDestination.Style.route) {
@@ -157,7 +227,8 @@ private fun CapsOnApp() {
                 }
                 composable(TopDestination.Settings.route) {
                     SettingsScreen(
-                        onOpenLanguagePrompt = { showFirstLaunchDialog = true }
+                        onOpenLanguagePrompt = { showLanguageDialog = true },
+                        onOpenPermissionPopup = { showPermissionPopup = true }
                     )
                 }
             }

@@ -21,11 +21,16 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import com.capson.app.MainActivity
+import com.capson.app.audio.CaptureRepository
+import com.capson.app.audio.CaptureService
+import com.capson.app.audio.CaptureState
+import com.capson.app.audio.CaptureStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -43,7 +48,8 @@ class OverlayService : Service() {
     private var subtitleView: SubtitleOverlayView? = null
     private var subtitleParams: WindowManager.LayoutParams? = null
 
-    private var latestState = OverlayState()
+    private var latestOverlayState = OverlayState()
+    private var latestCaptureState = CaptureState()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -51,11 +57,11 @@ class OverlayService : Service() {
         super.onCreate()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         OverlayRepository.ensureLoaded(this)
+        CaptureRepository.ensureLoaded(this)
         ensureNotificationChannel()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // Always enter foreground promptly when started via startForegroundService.
         promoteToForeground(OverlayRepository.state.value)
 
         if (!Settings.canDrawOverlays(this)) {
@@ -84,13 +90,18 @@ class OverlayService : Service() {
 
         if (collectorJob == null) {
             collectorJob = serviceScope.launch {
-                OverlayRepository.state.collect { state ->
-                    latestState = state
-                    if (state.isOverlayServiceRunning) {
-                        syncWindows(state)
-                        updateNotification(state)
+                combine(
+                    OverlayRepository.state,
+                    CaptureRepository.state
+                ) { overlay, capture -> overlay to capture }
+                    .collect { (overlay, capture) ->
+                        latestOverlayState = overlay
+                        latestCaptureState = capture
+                        if (overlay.isOverlayServiceRunning) {
+                            syncWindows(overlay, capture)
+                            updateNotification(overlay)
+                        }
                     }
-                }
             }
         }
         return START_STICKY
@@ -98,8 +109,8 @@ class OverlayService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (latestState.isOverlayServiceRunning) {
-            syncWindows(latestState, forceReposition = true)
+        if (latestOverlayState.isOverlayServiceRunning) {
+            syncWindows(latestOverlayState, latestCaptureState, forceReposition = true)
         }
     }
 
@@ -196,21 +207,28 @@ class OverlayService : Service() {
         return builder.build()
     }
 
-    private fun syncWindows(state: OverlayState, forceReposition: Boolean = false) {
+    private fun syncWindows(
+        overlayState: OverlayState,
+        captureState: CaptureState,
+        forceReposition: Boolean = false
+    ) {
         if (!Settings.canDrawOverlays(this)) return
         val metrics = usableScreenMetrics()
 
-        syncSubtitleWindow(state, metrics, forceReposition)
-        syncBubbleWindow(state, metrics, forceReposition)
-        syncQuickMenuWindow(state, metrics)
+        syncSubtitleWindow(overlayState, captureState, metrics, forceReposition)
+        syncBubbleWindow(overlayState, captureState, metrics, forceReposition)
+        syncQuickMenuWindow(overlayState, captureState, metrics)
     }
 
     private fun syncSubtitleWindow(
         state: OverlayState,
+        captureState: CaptureState,
         metrics: ScreenMetrics,
         forceReposition: Boolean
     ) {
-        val shouldShow = state.isCaptionVisible && (state.isPreviewTextVisible || state.isRepositionMode)
+        val hasCaptureContent = captureState.isRunning || captureState.status == CaptureStatus.REQUESTING_CONSENT
+        val shouldShow = state.isCaptionVisible &&
+            (hasCaptureContent || state.isPreviewTextVisible || state.isRepositionMode)
         if (!shouldShow) {
             removeViewSafely(subtitleView)
             subtitleView = null
@@ -256,7 +274,7 @@ class OverlayService : Service() {
         ).also { subtitleView = it }
 
         val maxCardWidth = min(metrics.width - dp(24), dp(560))
-        view.bind(state, maxCardWidth)
+        view.bind(state, captureState, maxCardWidth)
 
         val margin = dp(8)
         val estimatedWidth = measureExpectedWidth(view, maxCardWidth)
@@ -315,6 +333,7 @@ class OverlayService : Service() {
 
     private fun syncBubbleWindow(
         state: OverlayState,
+        captureState: CaptureState,
         metrics: ScreenMetrics,
         forceReposition: Boolean
     ) {
@@ -343,7 +362,7 @@ class OverlayService : Service() {
                     (m.bottom - bubblePx - margin).coerceAtLeast(m.top + margin)
                 )
                 runCatching { windowManager.updateViewLayout(v, params) }
-                if (latestState.isQuickMenuOpen) {
+                if (latestOverlayState.isQuickMenuOpen) {
                     OverlayRepository.closeQuickMenu()
                 }
             },
@@ -360,11 +379,7 @@ class OverlayService : Service() {
             }
         ).also { bubbleView = it }
 
-        view.applyVisualState(
-            isCaptionVisible = state.isCaptionVisible,
-            isRepositionMode = state.isRepositionMode,
-            opacity = state.bubbleOpacity
-        )
+        view.applyVisualState(state, captureState)
 
         val params = bubbleParams ?: WindowManager.LayoutParams(
             bubblePx,
@@ -399,7 +414,11 @@ class OverlayService : Service() {
         }
     }
 
-    private fun syncQuickMenuWindow(state: OverlayState, metrics: ScreenMetrics) {
+    private fun syncQuickMenuWindow(
+        state: OverlayState,
+        captureState: CaptureState,
+        metrics: ScreenMetrics
+    ) {
         if (!state.isQuickMenuOpen || !state.isBubbleVisible) {
             removeViewSafely(menuView)
             menuView = null
@@ -409,8 +428,28 @@ class OverlayService : Service() {
 
         val view = menuView ?: QuickControlPanelView(
             context = this,
+            onStartOrTogglePauseCapture = {
+                OverlayRepository.closeQuickMenu()
+                when (latestCaptureState.status) {
+                    CaptureStatus.CAPTURING, CaptureStatus.BLOCKED_OR_SILENT ->
+                        CaptureService.pause(this)
+                    CaptureStatus.PAUSED -> {
+                        OverlayRepository.setCaptionVisible(true)
+                        CaptureService.resume(this)
+                    }
+                    CaptureStatus.IDLE, CaptureStatus.ERROR -> {
+                        OverlayRepository.setCaptionVisible(true)
+                        CaptureService.startRequestedMode(this)
+                    }
+                    CaptureStatus.REQUESTING_CONSENT -> {}
+                }
+            },
+            onStopCapture = {
+                OverlayRepository.closeQuickMenu()
+                CaptureService.stop(this)
+            },
             onTogglePreview = {
-                OverlayRepository.setPreviewTextVisible(this, !latestState.isPreviewTextVisible)
+                OverlayRepository.setPreviewTextVisible(this, !latestOverlayState.isPreviewTextVisible)
                 OverlayRepository.closeQuickMenu()
             },
             onToggleCaptions = {
@@ -439,7 +478,7 @@ class OverlayService : Service() {
             }
         ).also { menuView = it }
 
-        view.bind(state)
+        view.bind(state, captureState)
 
         val panelWidth = measureExpectedWidth(view, metrics.width - dp(24))
         val panelHeight = measureExpectedHeight(view, metrics.width - dp(24))

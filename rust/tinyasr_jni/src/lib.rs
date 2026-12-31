@@ -1,8 +1,15 @@
-use jni::objects::{JClass, JString};
-use jni::sys::jstring;
+use jni::objects::{JClass, JFloatArray, JString};
+use jni::sys::{jfloat, jlong, jstring};
 use jni::JNIEnv;
 use std::path::Path;
 use std::time::Instant;
+
+const VAD_CHUNK_SAMPLES: usize = 512;
+
+struct VadHolder {
+    vad: tinyasr::Vad,
+    state: tinyasr::VadState,
+}
 
 fn escape_json(input: &str) -> String {
     let mut out = String::with_capacity(input.len() + 8);
@@ -47,7 +54,7 @@ fn verify_core_assets_impl(
         .map_err(|e| format!("Silero VAD load error: {e}"))?;
 
     let mut vad_state = tinyasr::VadState::new();
-    let silence_chunk = [0.0f32; 512];
+    let silence_chunk = [0.0f32; VAD_CHUNK_SAMPLES];
     let vad_silence_prob = vad.chunk(&mut vad_state, &silence_chunk);
     if !vad_silence_prob.is_finite() {
         return Err("Silero VAD returned non-finite probability".to_string());
@@ -103,10 +110,11 @@ pub extern "system" fn Java_com_capson_app_nativebridge_TinyAsrNative_nativeGetE
     _class: JClass,
 ) -> jstring {
     let payload = format!(
-        "{{\"tinyasrApiVersion\":{},\"expectedSampleRate\":{},\"nativeArch\":\"{}\",\"vadChunkSamples\":512}}",
+        "{{\"tinyasrApiVersion\":{},\"expectedSampleRate\":{},\"nativeArch\":\"{}\",\"vadChunkSamples\":{}}}",
         tinyasr::version(),
         tinyasr::SAMPLE_RATE,
         escape_json(std::env::consts::ARCH),
+        VAD_CHUNK_SAMPLES,
     );
     to_jstring(&mut env, &payload)
 }
@@ -128,10 +136,80 @@ pub extern "system" fn Java_com_capson_app_nativebridge_TinyAsrNative_nativeVeri
 
     let json = match result {
         Ok(ok_json) => ok_json,
-        Err(err_msg) => format!(
-            "{{\"ok\":false,\"error\":\"{}\"}}",
-            escape_json(&err_msg)
-        ),
+        Err(err_msg) => format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&err_msg)),
     };
     to_jstring(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_capson_app_nativebridge_TinyAsrNative_nativeVadCreate(
+    mut env: JNIEnv,
+    _class: JClass,
+    vad_path: JString,
+) -> jlong {
+    let Ok(path) = get_rust_string(&mut env, &vad_path) else {
+        return 0;
+    };
+    let Ok(bytes) = std::fs::read(Path::new(&path)) else {
+        return 0;
+    };
+    let Ok(vad) = tinyasr::Vad::from_onnx(&bytes) else {
+        return 0;
+    };
+    let holder = Box::new(VadHolder {
+        vad,
+        state: tinyasr::VadState::new(),
+    });
+    Box::into_raw(holder) as jlong
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_capson_app_nativebridge_TinyAsrNative_nativeVadReset(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) {
+    if handle == 0 {
+        return;
+    }
+    let holder = unsafe { &mut *(handle as *mut VadHolder) };
+    holder.state = tinyasr::VadState::new();
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_capson_app_nativebridge_TinyAsrNative_nativeVadProcess(
+    env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    samples: JFloatArray,
+) -> jfloat {
+    if handle == 0 {
+        return -1.0;
+    }
+    let Ok(len) = env.get_array_length(&samples) else {
+        return -1.0;
+    };
+    if len as usize != VAD_CHUNK_SAMPLES {
+        return -1.0;
+    }
+    let mut chunk = [0.0f32; VAD_CHUNK_SAMPLES];
+    if env.get_float_array_region(&samples, 0, &mut chunk).is_err() {
+        return -1.0;
+    }
+    let holder = unsafe { &mut *(handle as *mut VadHolder) };
+    holder.vad.chunk(&mut holder.state, &chunk)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_capson_app_nativebridge_TinyAsrNative_nativeVadDestroy(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) {
+    if handle == 0 {
+        return;
+    }
+    unsafe {
+        drop(Box::from_raw(handle as *mut VadHolder));
+    }
 }
