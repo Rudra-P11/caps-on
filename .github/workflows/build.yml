@@ -50,6 +50,8 @@ jobs:
             NDK_DIR="$SDK_ROOT/ndk/27.2.12479018"
           fi
           echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK=$NDK_DIR" >> "$GITHUB_ENV"
           echo "Using NDK at $NDK_DIR"
 
       - name: Set up Rust toolchain
@@ -115,7 +117,7 @@ jobs:
         run: |
           mkdir -p app/src/main/jniLibs
           cd rust/tinyasr_jni
-          cargo ndk -t arm64-v8a -p 30 -o ../../app/src/main/jniLibs build --release
+          cargo ndk --target arm64-v8a --platform 30 --output-dir ../../app/src/main/jniLibs build --release
           ls -lh ../../app/src/main/jniLibs/arm64-v8a/libtinyasr_jni.so
 
       - name: Set up Gradle
