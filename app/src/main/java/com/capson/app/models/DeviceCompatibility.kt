@@ -21,14 +21,19 @@ data class DeviceCompatibilitySnapshot(
     val hasRecordAudioPermission: Boolean,
     val hasOverlayPermission: Boolean,
     val hasNotificationPermission: Boolean,
+    val requiresNotificationRuntimePermission: Boolean,
     val isIgnoringBatteryOptimizations: Boolean
-)
+) {
+    val canStartOverlay: Boolean
+        get() = hasOverlayPermission
+}
 
 object DeviceCompatibility {
     fun inspect(context: Context): DeviceCompatibilitySnapshot {
         val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val abis = Build.SUPPORTED_ABIS?.toList().orEmpty()
-        val hasNotification = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val requiresNotifications = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+        val hasNotification = if (requiresNotifications) {
             ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS
@@ -51,6 +56,7 @@ object DeviceCompatibility {
             ) == PackageManager.PERMISSION_GRANTED,
             hasOverlayPermission = Settings.canDrawOverlays(context),
             hasNotificationPermission = hasNotification,
+            requiresNotificationRuntimePermission = requiresNotifications,
             isIgnoringBatteryOptimizations =
                 powerManager?.isIgnoringBatteryOptimizations(context.packageName) == true
         )
@@ -67,6 +73,14 @@ object DeviceCompatibility {
     fun openBatteryOptimizationSettings(context: Context) {
         val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+    }
+
+    fun openAppDetailsSettings(context: Context) {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:${context.packageName}")
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
     }
 }

@@ -1,7 +1,13 @@
 package com.capson.app.ui.screens
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,20 +21,30 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,13 +58,18 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.capson.app.BuildConfig
 import com.capson.app.models.CoreModelAssets
 import com.capson.app.models.DeviceCompatibility
+import com.capson.app.models.DeviceCompatibilitySnapshot
 import com.capson.app.models.MilestoneRegistry
 import com.capson.app.nativebridge.CoreAssetSelfTestResult
 import com.capson.app.nativebridge.EngineInfo
 import com.capson.app.nativebridge.TinyAsrNative
+import com.capson.app.overlay.OverlayRepository
+import com.capson.app.overlay.OverlayService
+import com.capson.app.overlay.OverlayState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -62,12 +83,29 @@ fun HomeScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
 
+    LaunchedEffect(Unit) {
+        OverlayRepository.ensureLoaded(context)
+    }
+
+    val overlayState by OverlayRepository.state.collectAsStateWithLifecycle()
     var deviceSnapshot by remember { mutableStateOf(DeviceCompatibility.inspect(context)) }
     val engineInfoResult = remember { TinyAsrNative.getEngineInfo() }
     var isTestingEngine by remember { mutableStateOf(false) }
     var selfTestResult by remember { mutableStateOf<CoreAssetSelfTestResult?>(null) }
     var selfTestError by remember { mutableStateOf<String?>(null) }
     var extractedFreshly by remember { mutableStateOf<Boolean?>(null) }
+
+    val recordAudioLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        deviceSnapshot = DeviceCompatibility.inspect(context)
+    }
+
+    val notificationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        deviceSnapshot = DeviceCompatibility.inspect(context)
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -148,13 +186,54 @@ fun HomeScreen(
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = "Offline on-device live captions powered by TinyASR & TinyLID. " +
-                            "Milestone 1 validates the native Rust arm64-v8a JNI runtime, bundled core models, " +
-                            "and Android compatibility on your physical device.",
+                            "Milestone 2 adds guided permission setup, the persistent floating control bubble, " +
+                            "and the locked/repositionable subtitle overlay.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                 }
             }
+        }
+
+        item {
+            OverlayControlCard(
+                overlayState = overlayState,
+                deviceSnapshot = deviceSnapshot,
+                onGrantOverlay = { DeviceCompatibility.openOverlaySettings(context) },
+                onStartOverlay = { OverlayService.start(context) },
+                onStopOverlay = { OverlayService.stop(context) },
+                onToggleCaptions = { OverlayRepository.toggleCaptionVisible() },
+                onToggleReposition = { OverlayRepository.toggleRepositionMode() },
+                onTogglePreviewText = {
+                    OverlayRepository.setPreviewTextVisible(
+                        context,
+                        !overlayState.isPreviewTextVisible
+                    )
+                },
+                onToggleBubbleVisible = {
+                    OverlayRepository.setBubbleVisible(!overlayState.isBubbleVisible)
+                },
+                onResetPositions = { OverlayRepository.resetPositions(context) }
+            )
+        }
+
+        item {
+            PermissionsOnboardingCard(
+                deviceSnapshot = deviceSnapshot,
+                preferredPacksCount = preferredPacks.size,
+                onRequestOverlay = { DeviceCompatibility.openOverlaySettings(context) },
+                onRequestRecordAudio = {
+                    recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                },
+                onRequestNotifications = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                },
+                onOpenAppBatteryDetails = { DeviceCompatibility.openAppDetailsSettings(context) },
+                onOpenBatteryList = { DeviceCompatibility.openBatteryOptimizationSettings(context) },
+                onOpenLanguagePrompt = onOpenLanguagePrompt
+            )
         }
 
         item {
@@ -166,80 +245,6 @@ fun HomeScreen(
                 selfTestError = selfTestError,
                 onRunSelfTest = ::runSelfTest
             )
-        }
-
-        item {
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                )
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "Device & Permission Readiness",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    StatusRow(
-                        label = "Device",
-                        value = "${deviceSnapshot.manufacturer} ${deviceSnapshot.model} (Android ${deviceSnapshot.androidRelease}, API ${deviceSnapshot.sdkInt})"
-                    )
-                    StatusRow(
-                        label = "CPU ABI",
-                        value = if (deviceSnapshot.supportsArm64) {
-                            "arm64-v8a supported (${deviceSnapshot.supportedAbis.joinToString()})"
-                        } else {
-                            "Unsupported ABI (${deviceSnapshot.supportedAbis.joinToString()})"
-                        },
-                        isPositive = deviceSnapshot.supportsArm64
-                    )
-                    StatusRow(
-                        label = "Overlay Permission (M2)",
-                        value = if (deviceSnapshot.hasOverlayPermission) "Granted" else "Not granted yet",
-                        isPositive = deviceSnapshot.hasOverlayPermission
-                    )
-                    StatusRow(
-                        label = "Audio Permission (M3)",
-                        value = if (deviceSnapshot.hasRecordAudioPermission) "Granted" else "Not granted yet",
-                        isPositive = deviceSnapshot.hasRecordAudioPermission
-                    )
-                    StatusRow(
-                        label = "Battery Exemption",
-                        value = if (deviceSnapshot.isIgnoringBatteryOptimizations) "Unrestricted" else "Optimized",
-                        isPositive = deviceSnapshot.isIgnoringBatteryOptimizations
-                    )
-
-                    if (deviceSnapshot.isSamsungDevice) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = "Samsung One UI Note: Ensure CapsOn is not placed in Sleeping or Deep Sleeping apps so long captioning sessions stay alive.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { DeviceCompatibility.openBatteryOptimizationSettings(context) }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.BatteryChargingFull,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Battery Settings")
-                        }
-                        OutlinedButton(onClick = onOpenLanguagePrompt) {
-                            Text(
-                                if (preferredPacks.isEmpty()) "Pick Languages" else "Languages (${preferredPacks.size})"
-                            )
-                        }
-                    }
-                }
-            }
         }
 
         item {
@@ -295,6 +300,316 @@ fun HomeScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun OverlayControlCard(
+    overlayState: OverlayState,
+    deviceSnapshot: DeviceCompatibilitySnapshot,
+    onGrantOverlay: () -> Unit,
+    onStartOverlay: () -> Unit,
+    onStopOverlay: () -> Unit,
+    onToggleCaptions: () -> Unit,
+    onToggleReposition: () -> Unit,
+    onTogglePreviewText: () -> Unit,
+    onToggleBubbleVisible: () -> Unit,
+    onResetPositions: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface
+        )
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.Layers,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Floating Button & Subtitle Overlay",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = when {
+                    !deviceSnapshot.canStartOverlay ->
+                        "Grant Display over other apps first to launch the floating bubble and subtitle box."
+                    !overlayState.isOverlayServiceRunning ->
+                        "Ready. Start the overlay, switch into any video app, and tap the floating CC bubble to test controls or unlock subtitle positioning."
+                    overlayState.isRepositionMode ->
+                        "Reposition mode unlocked: drag the subtitle box over any app, then tap Lock."
+                    overlayState.isCaptionVisible ->
+                        "Overlay running (locked pass-through mode — touches pass directly to video controls underneath)."
+                    else ->
+                        "Floating button active (caption overlay temporarily hidden)."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            overlayState.lastError?.let { errorText ->
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = errorText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!deviceSnapshot.canStartOverlay) {
+                    Button(onClick = onGrantOverlay) {
+                        Text("Grant Overlay Permission")
+                    }
+                } else if (!overlayState.isOverlayServiceRunning) {
+                    Button(onClick = onStartOverlay) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Start Floating Overlay")
+                    }
+                } else {
+                    Button(
+                        onClick = onStopOverlay,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error
+                        )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Stop,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Stop Overlay")
+                    }
+                }
+
+                OutlinedButton(onClick = onResetPositions) {
+                    Text("Reset Positions")
+                }
+            }
+
+            if (overlayState.isOverlayServiceRunning) {
+                Spacer(modifier = Modifier.height(10.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterChip(
+                        selected = overlayState.isCaptionVisible,
+                        onClick = onToggleCaptions,
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (overlayState.isCaptionVisible) {
+                                    Icons.Rounded.Visibility
+                                } else {
+                                    Icons.Rounded.VisibilityOff
+                                },
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = {
+                            Text(if (overlayState.isCaptionVisible) "Captions Visible" else "Captions Hidden")
+                        }
+                    )
+                    FilterChip(
+                        selected = overlayState.isRepositionMode,
+                        onClick = onToggleReposition,
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (overlayState.isRepositionMode) {
+                                    Icons.Rounded.LockOpen
+                                } else {
+                                    Icons.Rounded.Lock
+                                },
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = {
+                            Text(if (overlayState.isRepositionMode) "Position Unlocked" else "Position Locked")
+                        }
+                    )
+                    FilterChip(
+                        selected = overlayState.isPreviewTextVisible,
+                        onClick = onTogglePreviewText,
+                        label = {
+                            Text(if (overlayState.isPreviewTextVisible) "Preview Text On" else "Preview Text Off")
+                        }
+                    )
+                    FilterChip(
+                        selected = overlayState.isBubbleVisible,
+                        onClick = onToggleBubbleVisible,
+                        label = {
+                            Text(if (overlayState.isBubbleVisible) "Bubble Shown" else "Restore Bubble")
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionsOnboardingCard(
+    deviceSnapshot: DeviceCompatibilitySnapshot,
+    preferredPacksCount: Int,
+    onRequestOverlay: () -> Unit,
+    onRequestRecordAudio: () -> Unit,
+    onRequestNotifications: () -> Unit,
+    onOpenAppBatteryDetails: () -> Unit,
+    onOpenBatteryList: () -> Unit,
+    onOpenLanguagePrompt: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+        )
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = "Permissions & Device Setup",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            StatusRow(
+                label = "Device",
+                value = "${deviceSnapshot.manufacturer} ${deviceSnapshot.model} (Android ${deviceSnapshot.androidRelease}, API ${deviceSnapshot.sdkInt})"
+            )
+            StatusRow(
+                label = "CPU ABI",
+                value = if (deviceSnapshot.supportsArm64) {
+                    "arm64-v8a supported"
+                } else {
+                    "Unsupported (${deviceSnapshot.supportedAbis.joinToString()})"
+                },
+                isPositive = deviceSnapshot.supportsArm64
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+            PermissionActionRow(
+                title = "Display over other apps",
+                subtitle = "Required for floating CC button & subtitle overlay",
+                granted = deviceSnapshot.hasOverlayPermission,
+                actionLabel = "Grant",
+                onAction = onRequestOverlay
+            )
+            PermissionActionRow(
+                title = "Audio capture permission",
+                subtitle = "Required by Android for internal playback capture (M3); mic is never used unless enabled",
+                granted = deviceSnapshot.hasRecordAudioPermission,
+                actionLabel = "Grant",
+                onAction = onRequestRecordAudio
+            )
+            if (deviceSnapshot.requiresNotificationRuntimePermission) {
+                PermissionActionRow(
+                    title = "Notifications (Android 13+)",
+                    subtitle = "Shows persistent overlay & capture controls",
+                    granted = deviceSnapshot.hasNotificationPermission,
+                    actionLabel = "Grant",
+                    onAction = onRequestNotifications
+                )
+            } else {
+                StatusRow(
+                    label = "Notifications",
+                    value = "Active automatically on Android ${deviceSnapshot.androidRelease}",
+                    isPositive = true
+                )
+            }
+
+            StatusRow(
+                label = "Battery Exemption",
+                value = if (deviceSnapshot.isIgnoringBatteryOptimizations) "Unrestricted" else "Optimized (recommended: Unrestricted)",
+                isPositive = deviceSnapshot.isIgnoringBatteryOptimizations
+            )
+
+            if (deviceSnapshot.isSamsungDevice) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Samsung One UI Tip: Open App Info → Battery → select Unrestricted so long video sessions do not pause CapsOn.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onOpenAppBatteryDetails) {
+                    Icon(
+                        imageVector = Icons.Rounded.BatteryChargingFull,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("App Battery Info")
+                }
+                OutlinedButton(onClick = onOpenBatteryList) {
+                    Text("Battery List")
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            OutlinedButton(onClick = onOpenLanguagePrompt) {
+                Text(
+                    if (preferredPacksCount == 0) "Pick Starter Languages" else "Starter Languages ($preferredPacksCount)"
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionActionRow(
+    title: String,
+    subtitle: String,
+    granted: Boolean,
+    actionLabel: String,
+    onAction: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        if (granted) {
+            Text(
+                text = "Granted",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.secondary,
+                fontWeight = FontWeight.SemiBold
+            )
+        } else {
+            TextButton(onClick = onAction) {
+                Text(actionLabel)
+            }
+        }
+    }
+}
+
 @Composable
 private fun NativeEngineCard(
     engineInfoResult: Result<EngineInfo>,
@@ -336,7 +651,7 @@ private fun NativeEngineCard(
                 Spacer(modifier = Modifier.height(6.dp))
                 StatusRow(
                     "Core Models Verified",
-                    "TinyLID (${selfTestResult.lidLanguagesCount} langs, VAD=${selfTestResult.lidHasVad}), " +
+                    "TinyLID (${selfTestResult.lidLanguagesCount} classes, VAD=${selfTestResult.lidHasVad}), " +
                         "TinyPAR TPAR4 (${selfTestResult.paraBytes / 1024} KB), ${selfTestResult.elapsedMs} ms" +
                         if (extractedFreshly == true) " [freshly extracted]" else " [cached]",
                     isPositive = true

@@ -27,7 +27,7 @@ object MilestoneRegistry {
             number = 2,
             title = "Permissions Onboarding, Floating Button & Overlay",
             summary = "Guided Android 11–15 permission flow, draggable floating control bubble, and locked/repositionable subtitle overlay.",
-            isComplete = false
+            isComplete = true
         ),
         MilestoneItem(
             number = 3,

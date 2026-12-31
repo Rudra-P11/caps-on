@@ -12,14 +12,14 @@ android {
         applicationId = "com.capson.app"
         minSdk = 30
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-m1"
+        versionCode = 2
+        versionName = "0.2.0-m2"
 
         ndk {
             abiFilters += "arm64-v8a"
         }
 
-        buildConfigField("int", "MILESTONE_NUMBER", "1")
+        buildConfigField("int", "MILESTONE_NUMBER", "2")
         buildConfigField("String", "KEYSTORE_CERT_SHA256", "\"A9:43:F3:4F:7C:45:88:D8:43:A6:4A:B2:B6:A2:B0:65:29:34:26:24:2E:0D:06:1B:7A:64:D7:E9:99:A1:3A:98\"")
     }
 
