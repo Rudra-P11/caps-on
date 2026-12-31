@@ -167,7 +167,7 @@ class LanguageSessionCoordinator(private val context: Context) {
                     }
                 } else if (result.noSpeech && activeLanguageLocked == null) {
                     // Reset speech accumulator slightly so we try again on actual speech
-                    speechSamplesAccumulated = INITIAL_LID_SPEECH_SAMPLES / 2
+                    speechSamplesAccumulated = (INITIAL_LID_SPEECH_SAMPLES / 2).toLong()
                     CaptureRepository.updateLanguageState(
                         LanguagePipelineState(
                             phase = LanguagePhase.DETECTING_LANGUAGE,
