@@ -1,5 +1,5 @@
 use jni::objects::{JClass, JFloatArray, JString};
-use jni::sys::{jfloat, jint, jlong, jstring};
+use jni::sys::{jboolean, jfloat, jint, jlong, jstring};
 use jni::JNIEnv;
 use std::path::Path;
 use std::time::Instant;
@@ -40,6 +40,60 @@ fn get_rust_string(env: &mut JNIEnv, s: &JString) -> Result<String, String> {
     env.get_string(s)
         .map(Into::into)
         .map_err(|e| format!("Failed to read JNI string: {e}"))
+}
+
+fn push_words_json(out: &mut String, words: &[tinyasr::Word]) {
+    out.push('[');
+    for (i, w) in words.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&format!(
+            "{{\"text\":\"{}\",\"start\":{:.3},\"end\":{:.3},\"join\":{}}}",
+            escape_json(&w.text),
+            if w.start.is_finite() { w.start } else { 0.0 },
+            if w.end.is_finite() { w.end } else { 0.0 },
+            w.join
+        ));
+    }
+    out.push(']');
+}
+
+fn serialize_events_json(events: &[tinyasr::Event]) -> String {
+    let mut out = String::from("{\"ok\":true,\"events\":[");
+    for (idx, ev) in events.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        match ev {
+            tinyasr::Event::Commit(words) => {
+                out.push_str("{\"type\":\"commit\",\"words\":");
+                push_words_json(&mut out, words);
+                out.push('}');
+            }
+            tinyasr::Event::Replace(words) => {
+                out.push_str("{\"type\":\"replace\",\"words\":");
+                push_words_json(&mut out, words);
+                out.push('}');
+            }
+            tinyasr::Event::Partial { open, tail } => {
+                out.push_str("{\"type\":\"partial\",\"open\":");
+                push_words_json(&mut out, open);
+                out.push_str(",\"tail\":");
+                push_words_json(&mut out, tail);
+                out.push('}');
+            }
+            tinyasr::Event::Eou { at, p } => {
+                out.push_str(&format!(
+                    "{{\"type\":\"eou\",\"at\":{:.3},\"p\":{:.4}}}",
+                    if at.is_finite() { *at } else { 0.0 },
+                    if p.is_finite() { *p } else { 0.0 }
+                ));
+            }
+        }
+    }
+    out.push_str("]}");
+    out
 }
 
 fn verify_core_assets_impl(
@@ -384,4 +438,186 @@ pub extern "system" fn Java_com_capson_app_nativebridge_TinyAsrNative_nativeInsp
         Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&e)),
     };
     to_jstring(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_capson_app_nativebridge_TinyAsrNative_nativeAsrLoadModels(
+    mut env: JNIEnv,
+    _class: JClass,
+    tzf_path: JString,
+    vad_path: JString,
+    para_path: JString,
+    threads: jint,
+) -> jstring {
+    let outcome = (|| -> Result<String, String> {
+        let tzf = get_rust_string(&mut env, &tzf_path)?;
+        let vad = get_rust_string(&mut env, &vad_path)?;
+        let para = get_rust_string(&mut env, &para_path)?;
+
+        let started = Instant::now();
+        let mut models = tinyasr::Models::load_file(Path::new(&tzf), Path::new(&vad))
+            .map_err(|e| format!("Models::load_file error: {e}"))?;
+
+        let para_loaded = if !para.trim().is_empty() {
+            models.set_para_file(Some(Path::new(&para))).is_ok()
+        } else {
+            false
+        };
+        models.set_threads((threads as usize).clamp(1, 4));
+
+        let langs: Vec<String> = models.langs().iter().map(|s| (*s).to_string()).collect();
+        let chunk_ms = models.chunk_ms();
+        let handle = Box::into_raw(Box::new(models)) as jlong;
+        let elapsed_ms = started.elapsed().as_millis();
+
+        let mut langs_json = String::from("[");
+        for (i, code) in langs.iter().enumerate() {
+            if i > 0 {
+                langs_json.push(',');
+            }
+            langs_json.push('"');
+            langs_json.push_str(&escape_json(code));
+            langs_json.push('"');
+        }
+        langs_json.push(']');
+
+        Ok(format!(
+            "{{\"ok\":true,\"handle\":{},\"langs\":{},\"chunkMs\":{},\"paraLoaded\":{},\"elapsedMs\":{}}}",
+            handle, langs_json, chunk_ms, para_loaded, elapsed_ms
+        ))
+    })();
+
+    let json = match outcome {
+        Ok(s) => s,
+        Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&e)),
+    };
+    to_jstring(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_capson_app_nativebridge_TinyAsrNative_nativeAsrModelsDestroy(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) {
+    if handle == 0 {
+        return;
+    }
+    unsafe {
+        drop(Box::from_raw(handle as *mut tinyasr::Models));
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_capson_app_nativebridge_TinyAsrNative_nativeAsrSessionCreate(
+    mut env: JNIEnv,
+    _class: JClass,
+    models_handle: jlong,
+    lang: JString,
+    beam: jint,
+    low_cpu: jboolean,
+) -> jstring {
+    let outcome = (|| -> Result<String, String> {
+        if models_handle == 0 {
+            return Err("ASR models handle is null".to_string());
+        }
+        let lang_str = get_rust_string(&mut env, &lang)?;
+        // Caller guarantees models_handle outlives all created sessions.
+        let models: &'static tinyasr::Models =
+            unsafe { &*(models_handle as *const tinyasr::Models) };
+        let opts = tinyasr::Options {
+            beam: if beam <= 0 {
+                tinyasr::DEFAULT_BEAM
+            } else {
+                (beam as usize).clamp(1, 8)
+            },
+            low_cpu: low_cpu != 0,
+            ..Default::default()
+        };
+        let session = tinyasr::Session::new(models, &lang_str, opts)?;
+        let resolved_lang = session.lang().to_string();
+        let handle = Box::into_raw(Box::new(session)) as jlong;
+        Ok(format!(
+            "{{\"ok\":true,\"handle\":{},\"lang\":\"{}\"}}",
+            handle,
+            escape_json(&resolved_lang)
+        ))
+    })();
+
+    let json = match outcome {
+        Ok(s) => s,
+        Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&e)),
+    };
+    to_jstring(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_capson_app_nativebridge_TinyAsrNative_nativeAsrSessionPush(
+    mut env: JNIEnv,
+    _class: JClass,
+    session_handle: jlong,
+    pcm_16k: JFloatArray,
+) -> jstring {
+    let outcome = (|| -> Result<String, String> {
+        if session_handle == 0 {
+            return Err("ASR session handle is null".to_string());
+        }
+        let len = env
+            .get_array_length(&pcm_16k)
+            .map_err(|e| format!("Failed to read audio chunk length: {e}"))? as usize;
+        if len == 0 {
+            return Ok("{\"ok\":true,\"events\":[]}".to_string());
+        }
+        let mut pcm = vec![0.0f32; len];
+        env.get_float_array_region(&pcm_16k, 0, &mut pcm)
+            .map_err(|e| format!("Failed to copy PCM samples: {e}"))?;
+
+        let session = unsafe { &mut *(session_handle as *mut tinyasr::Session<'static>) };
+        let events = session.push(&pcm);
+        Ok(serialize_events_json(&events))
+    })();
+
+    let json = match outcome {
+        Ok(s) => s,
+        Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&e)),
+    };
+    to_jstring(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_capson_app_nativebridge_TinyAsrNative_nativeAsrSessionFinish(
+    mut env: JNIEnv,
+    _class: JClass,
+    session_handle: jlong,
+) -> jstring {
+    let outcome = (|| -> Result<String, String> {
+        if session_handle == 0 {
+            return Err("ASR session handle is null".to_string());
+        }
+        let session = unsafe { &mut *(session_handle as *mut tinyasr::Session<'static>) };
+        let events = session.finish();
+        Ok(serialize_events_json(&events))
+    })();
+
+    let json = match outcome {
+        Ok(s) => s,
+        Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&e)),
+    };
+    to_jstring(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_capson_app_nativebridge_TinyAsrNative_nativeAsrSessionDestroy(
+    _env: JNIEnv,
+    _class: JClass,
+    session_handle: jlong,
+) {
+    if session_handle == 0 {
+        return;
+    }
+    unsafe {
+        drop(Box::from_raw(
+            session_handle as *mut tinyasr::Session<'static>,
+        ));
+    }
 }

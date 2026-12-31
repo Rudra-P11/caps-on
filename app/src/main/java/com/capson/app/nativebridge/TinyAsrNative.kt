@@ -1,5 +1,6 @@
 package com.capson.app.nativebridge
 
+import org.json.JSONArray
 import org.json.JSONObject
 
 data class EngineInfo(
@@ -47,6 +48,43 @@ data class AsrPackInspectionResult(
     val errorMessage: String? = null
 )
 
+data class AsrModelsLoadResult(
+    val ok: Boolean,
+    val handle: Long = 0L,
+    val langs: List<String> = emptyList(),
+    val chunkMs: Int = 0,
+    val paraLoaded: Boolean = false,
+    val elapsedMs: Long = 0L,
+    val errorMessage: String? = null
+)
+
+data class AsrSessionCreateResult(
+    val ok: Boolean,
+    val handle: Long = 0L,
+    val resolvedLang: String = "",
+    val errorMessage: String? = null
+)
+
+data class AsrWord(
+    val text: String,
+    val startSec: Float,
+    val endSec: Float,
+    val join: Boolean
+)
+
+sealed interface AsrStreamEvent {
+    data class Commit(val words: List<AsrWord>) : AsrStreamEvent
+    data class Replace(val words: List<AsrWord>) : AsrStreamEvent
+    data class Partial(val open: List<AsrWord>, val tail: List<AsrWord>) : AsrStreamEvent
+    data class Eou(val atSec: Float, val probability: Float) : AsrStreamEvent
+}
+
+data class AsrPushResult(
+    val ok: Boolean,
+    val events: List<AsrStreamEvent> = emptyList(),
+    val errorMessage: String? = null
+)
+
 object TinyAsrNative {
     const val VAD_CHUNK_SAMPLES = 512
 
@@ -87,6 +125,24 @@ object TinyAsrNative {
     private external fun nativeLidDestroy(handle: Long)
 
     private external fun nativeInspectAsrPack(tzfPath: String, vadPath: String): String
+
+    private external fun nativeAsrLoadModels(
+        tzfPath: String,
+        vadPath: String,
+        paraPath: String,
+        threads: Int
+    ): String
+    private external fun nativeAsrModelsDestroy(handle: Long)
+
+    private external fun nativeAsrSessionCreate(
+        modelsHandle: Long,
+        lang: String,
+        beam: Int,
+        lowCpu: Boolean
+    ): String
+    private external fun nativeAsrSessionPush(sessionHandle: Long, pcm16k: FloatArray): String
+    private external fun nativeAsrSessionFinish(sessionHandle: Long): String
+    private external fun nativeAsrSessionDestroy(sessionHandle: Long)
 
     fun getEngineInfo(): Result<EngineInfo> {
         loadError?.let { return Result.failure(IllegalStateException("Native library unavailable: $it")) }
@@ -253,6 +309,157 @@ object TinyAsrNative {
             }
         }.getOrElse { t ->
             AsrPackInspectionResult(ok = false, errorMessage = t.message ?: t.javaClass.simpleName)
+        }
+    }
+
+    fun loadAsrModels(
+        tzfPath: String,
+        vadPath: String,
+        paraPath: String = "",
+        threads: Int = 2
+    ): AsrModelsLoadResult {
+        loadError?.let {
+            return AsrModelsLoadResult(ok = false, errorMessage = "Native library unavailable: $it")
+        }
+        return runCatching {
+            val json = JSONObject(nativeAsrLoadModels(tzfPath, vadPath, paraPath, threads))
+            if (json.optBoolean("ok", false)) {
+                val langsArr = json.optJSONArray("langs")
+                val langs = buildList {
+                    if (langsArr != null) {
+                        for (i in 0 until langsArr.length()) {
+                            add(langsArr.getString(i))
+                        }
+                    }
+                }
+                AsrModelsLoadResult(
+                    ok = true,
+                    handle = json.getLong("handle"),
+                    langs = langs,
+                    chunkMs = json.optInt("chunkMs"),
+                    paraLoaded = json.optBoolean("paraLoaded", false),
+                    elapsedMs = json.optLong("elapsedMs")
+                )
+            } else {
+                AsrModelsLoadResult(
+                    ok = false,
+                    errorMessage = json.optString("error", "Failed to load ASR model")
+                )
+            }
+        }.getOrElse { t ->
+            AsrModelsLoadResult(ok = false, errorMessage = t.message ?: t.javaClass.simpleName)
+        }
+    }
+
+    fun destroyAsrModels(handle: Long) {
+        if (handle != 0L && isLibraryLoaded) {
+            nativeAsrModelsDestroy(handle)
+        }
+    }
+
+    fun createAsrSession(
+        modelsHandle: Long,
+        lang: String,
+        beam: Int = 4,
+        lowCpu: Boolean = false
+    ): AsrSessionCreateResult {
+        loadError?.let {
+            return AsrSessionCreateResult(ok = false, errorMessage = "Native library unavailable: $it")
+        }
+        return runCatching {
+            val json = JSONObject(nativeAsrSessionCreate(modelsHandle, lang, beam, lowCpu))
+            if (json.optBoolean("ok", false)) {
+                AsrSessionCreateResult(
+                    ok = true,
+                    handle = json.getLong("handle"),
+                    resolvedLang = json.optString("lang", lang)
+                )
+            } else {
+                AsrSessionCreateResult(
+                    ok = false,
+                    errorMessage = json.optString("error", "Failed to create ASR session")
+                )
+            }
+        }.getOrElse { t ->
+            AsrSessionCreateResult(ok = false, errorMessage = t.message ?: t.javaClass.simpleName)
+        }
+    }
+
+    fun pushAsrAudio(sessionHandle: Long, pcm16k: FloatArray): AsrPushResult {
+        if (sessionHandle == 0L || !isLibraryLoaded) {
+            return AsrPushResult(ok = false, errorMessage = "ASR session unavailable")
+        }
+        return runCatching {
+            parseEventsJson(nativeAsrSessionPush(sessionHandle, pcm16k))
+        }.getOrElse { t ->
+            AsrPushResult(ok = false, errorMessage = t.message ?: t.javaClass.simpleName)
+        }
+    }
+
+    fun finishAsrSession(sessionHandle: Long): AsrPushResult {
+        if (sessionHandle == 0L || !isLibraryLoaded) {
+            return AsrPushResult(ok = false, errorMessage = "ASR session unavailable")
+        }
+        return runCatching {
+            parseEventsJson(nativeAsrSessionFinish(sessionHandle))
+        }.getOrElse { t ->
+            AsrPushResult(ok = false, errorMessage = t.message ?: t.javaClass.simpleName)
+        }
+    }
+
+    fun destroyAsrSession(sessionHandle: Long) {
+        if (sessionHandle != 0L && isLibraryLoaded) {
+            nativeAsrSessionDestroy(sessionHandle)
+        }
+    }
+
+    private fun parseEventsJson(rawJson: String): AsrPushResult {
+        val json = JSONObject(rawJson)
+        if (!json.optBoolean("ok", false)) {
+            return AsrPushResult(
+                ok = false,
+                errorMessage = json.optString("error", "ASR push failed")
+            )
+        }
+        val eventsArr = json.optJSONArray("events") ?: return AsrPushResult(ok = true)
+        val events = buildList {
+            for (i in 0 until eventsArr.length()) {
+                val obj = eventsArr.getJSONObject(i)
+                when (obj.optString("type")) {
+                    "commit" -> add(AsrStreamEvent.Commit(parseWords(obj.optJSONArray("words"))))
+                    "replace" -> add(AsrStreamEvent.Replace(parseWords(obj.optJSONArray("words"))))
+                    "partial" -> add(
+                        AsrStreamEvent.Partial(
+                            open = parseWords(obj.optJSONArray("open")),
+                            tail = parseWords(obj.optJSONArray("tail"))
+                        )
+                    )
+                    "eou" -> add(
+                        AsrStreamEvent.Eou(
+                            atSec = obj.optDouble("at", 0.0).toFloat(),
+                            probability = obj.optDouble("p", 0.0).toFloat()
+                        )
+                    )
+                }
+            }
+        }
+        return AsrPushResult(ok = true, events = events)
+    }
+
+    private fun parseWords(arr: JSONArray?): List<AsrWord> {
+        if (arr == null) return emptyList()
+        return buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+                val w = arr.getJSONObject(i)
+                add(
+                    AsrWord(
+                        text = w.getString("text"),
+                        startSec = w.optDouble("start", 0.0).toFloat(),
+                        endSec = w.optDouble("end", 0.0).toFloat(),
+                        join = w.optBoolean("join", false)
+                    )
+                )
+            }
         }
     }
 }

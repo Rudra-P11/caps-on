@@ -20,6 +20,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -46,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.capson.app.BuildConfig
+import com.capson.app.audio.AsrPreferencesRepository
 import com.capson.app.audio.CaptureRepository
 import com.capson.app.models.ActiveDownloadState
 import com.capson.app.models.CoreModelAssets
@@ -85,8 +87,13 @@ fun ModelsScreen(
             autoDetectEnabled = modelState.autoLanguageDetect,
             currentLanguageCode = modelState.manualLanguageCode,
             installedPackFileNames = modelState.installedFileNames,
+            activeDownloads = modelState.downloads,
             onSelectAutoDetect = { CaptureRepository.enableAutoDetectAndApply(context) },
             onSelectManualLanguage = { code -> CaptureRepository.setManualLanguageAndApply(context, code) },
+            onDownloadPackForLanguage = { code, pack ->
+                CaptureRepository.setManualLanguageAndApply(context, code)
+                ModelDownloadManager.startDownload(context, pack)
+            },
             onDismiss = { showLanguageSelector = false }
         )
     }
@@ -126,6 +133,39 @@ fun ModelsScreen(
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold
             )
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
+                )
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text(
+                        text = "Quick Language & Model Installer",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Pick any language by name and install its TinyASR speech model in one tap.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Button(onClick = { showLanguageSelector = true }) {
+                        Icon(
+                            imageVector = Icons.Rounded.Translate,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Select Language & Download Model")
+                    }
+                }
+            }
         }
 
         item {
@@ -199,7 +239,7 @@ fun ModelsScreen(
             item {
                 Card(
                     colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
                     )
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
@@ -207,13 +247,13 @@ fun ModelsScreen(
                             text = "Bookmarked Starter Languages (${pendingStarterPacks.size})",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = pendingStarterPacks.joinToString(", ") { it.languagesLabel },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Button(
@@ -270,7 +310,7 @@ fun ModelsScreen(
             item {
                 Text(
                     text = if (filter == ModelFilter.INSTALLED) {
-                        "No speech packs installed yet. Download one above or switch to All."
+                        "No speech packs installed yet. Tap Select Language & Download Model above or browse All."
                     } else {
                         "No language packs match \"$searchQuery\"."
                     },
@@ -382,7 +422,6 @@ private fun PackCard(
                         }
                     }
                     download != null -> {
-                        // DECOMPRESSING / VERIFYING / QUEUED
                         Surface(
                             shape = MaterialTheme.shapes.small,
                             color = MaterialTheme.colorScheme.primaryContainer
@@ -500,6 +539,7 @@ fun UpcomingMilestoneScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     onOpenLanguagePrompt: () -> Unit,
@@ -509,9 +549,11 @@ fun SettingsScreen(
     LaunchedEffect(Unit) {
         CaptureRepository.ensureLoaded(context)
         ModelDownloadManager.ensureInitialized(context)
+        AsrPreferencesRepository.ensureLoaded(context)
     }
     val captureState by CaptureRepository.state.collectAsStateWithLifecycle()
     val modelState by ModelDownloadManager.state.collectAsStateWithLifecycle()
+    val asrSettings by AsrPreferencesRepository.settings.collectAsStateWithLifecycle()
     val settings = captureState.settings
     var showLanguageSelector by remember { mutableStateOf(false) }
 
@@ -520,8 +562,13 @@ fun SettingsScreen(
             autoDetectEnabled = modelState.autoLanguageDetect,
             currentLanguageCode = modelState.manualLanguageCode,
             installedPackFileNames = modelState.installedFileNames,
+            activeDownloads = modelState.downloads,
             onSelectAutoDetect = { CaptureRepository.enableAutoDetectAndApply(context) },
             onSelectManualLanguage = { code -> CaptureRepository.setManualLanguageAndApply(context, code) },
+            onDownloadPackForLanguage = { code, pack ->
+                CaptureRepository.setManualLanguageAndApply(context, code)
+                ModelDownloadManager.startDownload(context, pack)
+            },
             onDismiss = { showLanguageSelector = false }
         )
     }
@@ -535,7 +582,7 @@ fun SettingsScreen(
         item {
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Settings & Advanced Capture",
+                text = "Settings & Advanced Preferences",
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold
             )
@@ -574,11 +621,101 @@ fun SettingsScreen(
                     OutlinedButton(onClick = { showLanguageSelector = true }) {
                         Text(
                             if (modelState.autoLanguageDetect) {
-                                "Select Manual Language Override"
+                                "Select Language & Download Model"
                             } else {
                                 "Manual Language: ${MilestoneRegistry.displayNameForLanguage(modelState.manualLanguageCode)}"
                             }
                         )
+                    }
+                }
+            }
+        }
+
+        item {
+            Card {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = "Speech Recognition & Performance",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Text("CPU Threads", style = MaterialTheme.typography.labelMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(1, 2, 3, 4).forEach { count ->
+                            FilterChip(
+                                selected = asrSettings.cpuThreads == count,
+                                onClick = {
+                                    AsrPreferencesRepository.update(context) { it.copy(cpuThreads = count) }
+                                },
+                                label = { Text("$count") }
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text("Decoding Accuracy vs Speed", style = MaterialTheme.typography.labelMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = asrSettings.beamWidth == 1,
+                            onClick = {
+                                AsrPreferencesRepository.update(context) { it.copy(beamWidth = 1) }
+                            },
+                            label = { Text("Fast Greedy (Beam 1)") }
+                        )
+                        FilterChip(
+                            selected = asrSettings.beamWidth == 4,
+                            onClick = {
+                                AsrPreferencesRepository.update(context) { it.copy(beamWidth = 4) }
+                            },
+                            label = { Text("Accurate (Beam 4)") }
+                        )
+                    }
+
+                    SettingToggleRow(
+                        title = "Low-CPU Battery Saver Mode",
+                        subtitle = "Reduces background re-decode frequency on mid-range/older devices",
+                        checked = asrSettings.lowCpuMode,
+                        onCheckedChange = { checked ->
+                            AsrPreferencesRepository.update(context) { it.copy(lowCpuMode = checked) }
+                        }
+                    )
+                    SettingToggleRow(
+                        title = "Show Live Provisional Captions",
+                        subtitle = "Display words immediately as they are recognized before sentence finalization",
+                        checked = asrSettings.showProvisionalCaptions,
+                        onCheckedChange = { checked ->
+                            AsrPreferencesRepository.update(context) {
+                                it.copy(showProvisionalCaptions = checked)
+                            }
+                        }
+                    )
+                    SettingToggleRow(
+                        title = "Paragraph Formatting (TinyPAR)",
+                        subtitle = "Applies smart line and paragraph breaks when finishing turns",
+                        checked = asrSettings.useParagraphFormatting,
+                        onCheckedChange = { checked ->
+                            AsrPreferencesRepository.update(context) {
+                                it.copy(useParagraphFormatting = checked)
+                            }
+                        }
+                    )
+
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text("Auto-clear Subtitles After Silence", style = MaterialTheme.typography.labelMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(0 to "Never", 5 to "5s", 8 to "8s", 15 to "15s").forEach { (sec, lbl) ->
+                            FilterChip(
+                                selected = asrSettings.silenceClearSeconds == sec,
+                                onClick = {
+                                    AsrPreferencesRepository.update(context) {
+                                        it.copy(silenceClearSeconds = sec)
+                                    }
+                                },
+                                label = { Text(lbl) }
+                            )
+                        }
                     }
                 }
             }

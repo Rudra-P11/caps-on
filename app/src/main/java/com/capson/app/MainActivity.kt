@@ -1,6 +1,7 @@
 package com.capson.app
 
 import android.Manifest
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -24,6 +25,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,6 +42,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.capson.app.models.DeviceCompatibility
 import com.capson.app.models.OnboardingPreferences
+import com.capson.app.ui.screens.AppearanceScreen
 import com.capson.app.ui.screens.FirstLaunchLanguageDialog
 import com.capson.app.ui.screens.HomeScreen
 import com.capson.app.ui.screens.ModelsScreen
@@ -49,14 +52,30 @@ import com.capson.app.ui.screens.UpcomingMilestoneScreen
 import com.capson.app.ui.theme.CapsOnTheme
 
 class MainActivity : ComponentActivity() {
+    private var pendingTabRoute by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingTabRoute = intent?.getStringExtra(EXTRA_OPEN_TAB)
         enableEdgeToEdge()
         setContent {
             CapsOnTheme {
-                CapsOnApp()
+                CapsOnApp(
+                    requestedRoute = pendingTabRoute,
+                    onConsumedRequestedRoute = { pendingTabRoute = null }
+                )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingTabRoute = intent.getStringExtra(EXTRA_OPEN_TAB)
+    }
+
+    companion object {
+        const val EXTRA_OPEN_TAB = "extra_open_tab"
     }
 }
 
@@ -73,7 +92,10 @@ private enum class TopDestination(
 }
 
 @Composable
-private fun CapsOnApp() {
+private fun CapsOnApp(
+    requestedRoute: String?,
+    onConsumedRequestedRoute: () -> Unit
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val onboardingPrefs = remember { OnboardingPreferences(context) }
@@ -119,6 +141,18 @@ private fun CapsOnApp() {
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
+
+    LaunchedEffect(requestedRoute) {
+        val target = requestedRoute ?: return@LaunchedEffect
+        if (TopDestination.entries.any { it.route == target }) {
+            navController.navigate(target) {
+                popUpTo(TopDestination.Home.route) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+        onConsumedRequestedRoute()
+    }
 
     if (showPermissionPopup) {
         PermissionSetupDialog(
@@ -201,17 +235,7 @@ private fun CapsOnApp() {
                     )
                 }
                 composable(TopDestination.Style.route) {
-                    UpcomingMilestoneScreen(
-                        title = "Caption & Button Style",
-                        milestoneNumber = 6,
-                        description = "Customize subtitle typography, outlines/shadows, background opacity, margins, line wrapping, and floating control appearance with a live preview.",
-                        plannedItems = listOf(
-                            "Cinematic subtitle default preset",
-                            "Font family, size, weight, shadow, and stroke controls",
-                            "Background color, padding, corner radius, and width",
-                            "Floating button size, opacity, and drag-lock behavior"
-                        )
-                    )
+                    AppearanceScreen()
                 }
                 composable(TopDestination.History.route) {
                     UpcomingMilestoneScreen(

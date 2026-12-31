@@ -74,7 +74,8 @@ data class CaptureState(
     val statusMessage: String = "Idle • Ready to capture internal audio",
     val lastError: String? = null,
     val settings: CaptureSettings = CaptureSettings(),
-    val languageState: LanguagePipelineState = LanguagePipelineState()
+    val languageState: LanguagePipelineState = LanguagePipelineState(),
+    val captionState: LiveCaptionState = LiveCaptionState()
 ) {
     val isRunning: Boolean
         get() = status == CaptureStatus.CAPTURING ||
@@ -146,6 +147,10 @@ object CaptureRepository {
         _state.update { it.copy(languageState = languageState) }
     }
 
+    fun updateCaptionState(captionState: LiveCaptionState) {
+        _state.update { it.copy(captionState = captionState) }
+    }
+
     fun setRequestingConsent() {
         _state.update {
             it.copy(
@@ -169,7 +174,8 @@ object CaptureRepository {
                 bufferedSeconds = 0f,
                 statusMessage = error ?: "Stopped • No audio capture running",
                 lastError = error,
-                languageState = LanguagePipelineState()
+                languageState = LanguagePipelineState(),
+                captionState = LiveCaptionState()
             )
         }
     }

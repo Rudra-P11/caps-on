@@ -56,13 +56,13 @@ object MilestoneRegistry {
             number = 5,
             title = "Real-Time Streaming Speech Recognition",
             summary = "Continuous streaming partial + committed captions, TinyPAR formatting, CPU/beam/thread tuning, and mid-session language switching.",
-            isComplete = false
+            isComplete = true
         ),
         MilestoneItem(
             number = 6,
             title = "Caption & Floating Button Customization",
             summary = "Live preview editor for all typography, shadow/outline, background, positioning, wrapping, and floating control settings.",
-            isComplete = false
+            isComplete = true
         ),
         MilestoneItem(
             number = 7,

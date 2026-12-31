@@ -14,13 +14,17 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.Locale
 
 /**
  * Coordinates TinyLID spoken-language identification, smart pack reuse / on-demand download,
  * manual language overrides, and buffered-audio tracking during active capture sessions.
  */
-class LanguageSessionCoordinator(private val context: Context) {
+class LanguageSessionCoordinator(
+    private val context: Context,
+    private val onModelReadyForAsr: (tzfFile: File, languageCode: String) -> Unit
+) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
@@ -46,6 +50,12 @@ class LanguageSessionCoordinator(private val context: Context) {
 
     @Volatile
     private var detectionAttempts = 0
+
+    @Volatile
+    private var lastNotifiedPackPath: String? = null
+
+    @Volatile
+    private var lastNotifiedLangCode: String? = null
 
     private var monitorJob: Job? = null
 
@@ -103,7 +113,20 @@ class LanguageSessionCoordinator(private val context: Context) {
         activeConfidence = 0f
         activeTopCandidates = emptyList()
         detectionAttempts = 0
+        lastNotifiedPackPath = null
+        lastNotifiedLangCode = null
         applyCurrentPolicy()
+    }
+
+    fun reapplyOnResume() {
+        lastNotifiedPackPath = null
+        lastNotifiedLangCode = null
+        val lang = activeLanguageLocked
+        if (lang != null) {
+            syncDownloadOrReadyState(lang)
+        } else {
+            applyCurrentPolicy()
+        }
     }
 
     fun destroy() {
@@ -210,6 +233,7 @@ class LanguageSessionCoordinator(private val context: Context) {
         }
 
         if (resolved.isAlreadyInstalled) {
+            val installedInfo = modelState.installedPacks[resolved.pack.fileName]
             val bufferedSec = CaptureRepository.ringBuffer16k.bufferedSeconds()
             val reusedNote = if (resolved.pack.languageCodes.size > 1) {
                 "reusing ${resolved.pack.tzfFileName}"
@@ -233,6 +257,14 @@ class LanguageSessionCoordinator(private val context: Context) {
                     )
                 )
             )
+            if (installedInfo != null) {
+                val packPath = installedInfo.localTzfFile.absolutePath
+                if (lastNotifiedPackPath != packPath || !lastNotifiedLangCode.equals(langCode, ignoreCase = true)) {
+                    lastNotifiedPackPath = packPath
+                    lastNotifiedLangCode = langCode
+                    onModelReadyForAsr(installedInfo.localTzfFile, langCode)
+                }
+            }
             return
         }
 

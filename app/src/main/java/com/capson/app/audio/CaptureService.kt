@@ -41,6 +41,7 @@ class CaptureService : Service() {
     private var mediaProjection: MediaProjection? = null
     private var projectionCallback: MediaProjection.Callback? = null
     private var playbackCallback: AudioManager.AudioPlaybackCallback? = null
+    private var asrEngine: AsrStreamEngine? = null
     private var languageCoordinator: LanguageSessionCoordinator? = null
     private var activeSourceMode = CaptureSourceMode.INTERNAL_PLAYBACK
 
@@ -100,6 +101,8 @@ class CaptureService : Service() {
         teardownWorker()
         languageCoordinator?.destroy()
         languageCoordinator = null
+        asrEngine?.stopAndDestroy()
+        asrEngine = null
         releaseProjection()
         unregisterPlaybackMonitor()
         if (CaptureRepository.state.value.isRunning) {
@@ -175,6 +178,7 @@ class CaptureService : Service() {
 
     private fun pauseCaptureOnly() {
         teardownWorker()
+        asrEngine?.pauseAndFlush()
         val hasProjection = mediaProjection != null
         if (!hasProjection && activeSourceMode == CaptureSourceMode.INTERNAL_PLAYBACK) {
             stopAllCaptureAndSelf(null)
@@ -194,6 +198,8 @@ class CaptureService : Service() {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
                 "Resuming microphone fallback..."
             )
+            ensureLanguageCoordinatorStarted()
+            languageCoordinator?.reapplyOnResume()
             startCaptureWorker()
             updateNotification(CaptureStatus.CAPTURING)
             return
@@ -211,15 +217,23 @@ class CaptureService : Service() {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
             "Resuming internal audio capture..."
         )
+        ensureLanguageCoordinatorStarted()
+        languageCoordinator?.reapplyOnResume()
         startCaptureWorker()
         updateNotification(CaptureStatus.CAPTURING)
     }
 
     private fun ensureLanguageCoordinatorStarted() {
+        if (asrEngine == null) {
+            asrEngine = AsrStreamEngine(applicationContext).also { it.start() }
+        }
         if (languageCoordinator == null) {
-            languageCoordinator = LanguageSessionCoordinator(applicationContext).also {
-                it.start()
-            }
+            languageCoordinator = LanguageSessionCoordinator(
+                context = applicationContext,
+                onModelReadyForAsr = { tzfFile, languageCode ->
+                    asrEngine?.activateModel(tzfFile, languageCode)
+                }
+            ).also { it.start() }
         }
     }
 
@@ -227,6 +241,8 @@ class CaptureService : Service() {
         teardownWorker()
         languageCoordinator?.destroy()
         languageCoordinator = null
+        asrEngine?.stopAndDestroy()
+        asrEngine = null
         releaseProjection()
         unregisterPlaybackMonitor()
         CaptureRepository.setIdle(errorMessage)
@@ -302,6 +318,7 @@ class CaptureService : Service() {
                     if (samples16k.isEmpty()) continue
 
                     CaptureRepository.ringBuffer16k.append(samples16k)
+                    asrEngine?.enqueueLiveAudio(samples16k)
                     totalSamples16k += samples16k.size.toLong()
 
                     var sumSq = 0.0

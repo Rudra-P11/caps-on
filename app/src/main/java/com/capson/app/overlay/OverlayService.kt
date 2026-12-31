@@ -10,16 +10,19 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
 import android.hardware.input.InputManager
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
 import android.util.TypedValue
+import android.view.Display
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.capson.app.MainActivity
 import com.capson.app.audio.CaptureRepository
 import com.capson.app.audio.CaptureService
@@ -32,7 +35,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 class OverlayService : Service() {
@@ -40,6 +42,7 @@ class OverlayService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var collectorJob: Job? = null
 
+    private lateinit var windowContext: Context
     private lateinit var windowManager: WindowManager
     private var bubbleView: FloatingBubbleView? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
@@ -55,10 +58,25 @@ class OverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        initWindowContextAndManager()
         OverlayRepository.ensureLoaded(this)
         CaptureRepository.ensureLoaded(this)
         ensureNotificationChannel()
+    }
+
+    private fun initWindowContextAndManager() {
+        val displayManager = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        val display = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)
+        val ctx = if (display != null) {
+            runCatching {
+                createDisplayContext(display)
+                    .createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
+            }.getOrElse { this }
+        } else {
+            this
+        }
+        windowContext = ctx
+        windowManager = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -237,7 +255,7 @@ class OverlayService : Service() {
         }
 
         val view = subtitleView ?: SubtitleOverlayView(
-            context = this,
+            context = windowContext,
             onDragBy = { dx, dy ->
                 val params = subtitleParams ?: return@SubtitleOverlayView
                 val v = subtitleView ?: return@SubtitleOverlayView
@@ -273,12 +291,13 @@ class OverlayService : Service() {
             onLockClicked = { OverlayRepository.setRepositionMode(false) }
         ).also { subtitleView = it }
 
-        val maxCardWidth = min(metrics.width - dp(24), dp(560))
-        view.bind(state, captureState, maxCardWidth)
+        val style = state.captionStyle
+        val horizMarginPx = dp(style.horizontalMarginDp)
+        val availWidth = (metrics.width - (horizMarginPx * 2)).coerceAtLeast(dp(160))
+        view.bind(state, captureState, availWidth)
 
-        val margin = dp(8)
-        val estimatedWidth = measureExpectedWidth(view, maxCardWidth)
-        val estimatedHeight = measureExpectedHeight(view, maxCardWidth)
+        val estimatedWidth = measureExpectedWidth(view, availWidth)
+        val estimatedHeight = measureExpectedHeight(view, availWidth)
 
         val flags = if (state.isRepositionMode) {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -312,12 +331,31 @@ class OverlayService : Service() {
         }
 
         if (view.parent == null || forceReposition || !state.isRepositionMode) {
-            params.x = metrics.left + OverlayCoordinates.fractionToTopLeftPx(
-                state.captionXFraction, metrics.width, estimatedWidth, margin
-            )
-            params.y = metrics.top + OverlayCoordinates.fractionToTopLeftPx(
-                state.captionYFraction, metrics.height, estimatedHeight, margin
-            )
+            val xPos = when (style.positionPreset) {
+                CaptionPositionPreset.CUSTOM -> metrics.left + OverlayCoordinates.fractionToTopLeftPx(
+                    state.captionXFraction, metrics.width, estimatedWidth, dp(8)
+                )
+                CaptionPositionPreset.BOTTOM, CaptionPositionPreset.TOP -> when (style.horizontalAlignment) {
+                    CaptionTextAlign.LEFT -> metrics.left + horizMarginPx
+                    CaptionTextAlign.CENTER -> metrics.left + ((metrics.width - estimatedWidth) / 2)
+                    CaptionTextAlign.RIGHT -> (metrics.right - horizMarginPx - estimatedWidth)
+                        .coerceAtLeast(metrics.left + horizMarginPx)
+                }
+            }
+            val vertOffsetPx = dp(style.verticalOffsetDp)
+            val yPos = when (style.positionPreset) {
+                CaptionPositionPreset.CUSTOM -> metrics.top + OverlayCoordinates.fractionToTopLeftPx(
+                    state.captionYFraction, metrics.height, estimatedHeight, dp(8)
+                )
+                CaptionPositionPreset.TOP ->
+                    (metrics.top + vertOffsetPx).coerceAtMost(
+                        (metrics.bottom - estimatedHeight - dp(8)).coerceAtLeast(metrics.top)
+                    )
+                CaptionPositionPreset.BOTTOM ->
+                    (metrics.bottom - estimatedHeight - vertOffsetPx).coerceAtLeast(metrics.top + dp(8))
+            }
+            params.x = xPos
+            params.y = yPos
         }
 
         if (view.parent == null) {
@@ -347,7 +385,7 @@ class OverlayService : Service() {
         val bubblePx = dp(state.bubbleSizeDp)
         val margin = dp(8)
         val view = bubbleView ?: FloatingBubbleView(
-            context = this,
+            context = windowContext,
             onTap = { OverlayRepository.toggleQuickMenu() },
             onDragBy = { dx, dy ->
                 val params = bubbleParams ?: return@FloatingBubbleView
@@ -427,7 +465,7 @@ class OverlayService : Service() {
         }
 
         val view = menuView ?: QuickControlPanelView(
-            context = this,
+            context = windowContext,
             onStartOrTogglePauseCapture = {
                 OverlayRepository.closeQuickMenu()
                 when (latestCaptureState.status) {
@@ -466,10 +504,19 @@ class OverlayService : Service() {
             onHideBubble = {
                 OverlayRepository.setBubbleVisible(false)
             },
+            onOpenCaptionSettings = {
+                OverlayRepository.closeQuickMenu()
+                startActivity(
+                    Intent(this, MainActivity::class.java)
+                        .putExtra(MainActivity.EXTRA_OPEN_TAB, "style")
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                )
+            },
             onOpenApp = {
                 OverlayRepository.closeQuickMenu()
                 startActivity(
                     Intent(this, MainActivity::class.java)
+                        .putExtra(MainActivity.EXTRA_OPEN_TAB, "home")
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 )
             },
@@ -572,18 +619,28 @@ class OverlayService : Service() {
     }
 
     private fun usableScreenMetrics(): ScreenMetrics {
-        val wm = windowManager.currentWindowMetrics
-        val bounds = wm.bounds
-        val insets = wm.windowInsets.getInsetsIgnoringVisibility(
-            WindowInsets.Type.displayCutout()
-        )
-        val navInsets = wm.windowInsets.getInsets(WindowInsets.Type.navigationBars())
-        return ScreenMetrics(
-            left = bounds.left + insets.left,
-            top = bounds.top + insets.top,
-            right = bounds.right - insets.right,
-            bottom = bounds.bottom - insets.bottom - navInsets.bottom
-        )
+        return runCatching {
+            val wm = windowManager.currentWindowMetrics
+            val bounds = wm.bounds
+            val insets = wm.windowInsets.getInsetsIgnoringVisibility(
+                WindowInsets.Type.displayCutout()
+            )
+            val navInsets = wm.windowInsets.getInsets(WindowInsets.Type.navigationBars())
+            ScreenMetrics(
+                left = bounds.left + insets.left,
+                top = bounds.top + insets.top,
+                right = bounds.right - insets.right,
+                bottom = bounds.bottom - insets.bottom - navInsets.bottom
+            )
+        }.getOrElse {
+            val dm = resources.displayMetrics
+            ScreenMetrics(
+                left = 0,
+                top = 0,
+                right = dm.widthPixels,
+                bottom = dm.heightPixels
+            )
+        }
     }
 
     private fun dp(value: Int): Int =
@@ -605,12 +662,15 @@ class OverlayService : Service() {
 
         fun start(context: Context) {
             val intent = Intent(context, OverlayService::class.java).setAction(ACTION_START)
-            context.startForegroundService(intent)
+            runCatching { ContextCompat.startForegroundService(context, intent) }
+                .onFailure { err ->
+                    OverlayRepository.setServiceRunning(false, error = err.message)
+                }
         }
 
         fun stop(context: Context) {
             val intent = Intent(context, OverlayService::class.java).setAction(ACTION_STOP)
-            context.startService(intent)
+            runCatching { context.startService(intent) }
         }
     }
 }

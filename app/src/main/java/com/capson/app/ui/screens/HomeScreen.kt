@@ -58,7 +58,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -144,8 +148,13 @@ fun HomeScreen(
             autoDetectEnabled = modelState.autoLanguageDetect,
             currentLanguageCode = modelState.manualLanguageCode,
             installedPackFileNames = modelState.installedFileNames,
+            activeDownloads = modelState.downloads,
             onSelectAutoDetect = { CaptureRepository.enableAutoDetectAndApply(context) },
             onSelectManualLanguage = { code -> CaptureRepository.setManualLanguageAndApply(context, code) },
+            onDownloadPackForLanguage = { code, pack ->
+                CaptureRepository.setManualLanguageAndApply(context, code)
+                ModelDownloadManager.startDownload(context, pack)
+            },
             onDismiss = { showLanguageSelector = false }
         )
     }
@@ -219,8 +228,8 @@ fun HomeScreen(
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = "Offline on-device live captions powered by TinyASR & TinyLID. " +
-                            "Milestone 4 adds the Hugging Face model downloader, TinyLID automatic language identification, " +
-                            "smart pack reuse, and 10–15s buffered audio tracking.",
+                            "Milestones 5 & 6 add real-time streaming speech recognition with buffer backfill, " +
+                            "1-tap language model downloads, and full subtitle & floating button customization.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
@@ -459,6 +468,62 @@ private fun AudioCaptureCard(
                     )
                 }
 
+                val cap = captureState.captionState
+                if (cap.isEngineLoadingModel || cap.isBackfillingBuffer || cap.hasAnyCaptionText || cap.asrError != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(
+                                text = when {
+                                    cap.isEngineLoadingModel -> "Loading TinyASR model..."
+                                    cap.isBackfillingBuffer -> "Transcribing buffered audio..."
+                                    cap.activeAsrLanguage != null ->
+                                        "Live Captions (${MilestoneRegistry.displayNameForLanguage(cap.activeAsrLanguage)} • ${cap.committedWordCount} words)"
+                                    else -> "Live Captions"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            if (cap.hasAnyCaptionText) {
+                                Text(
+                                    text = buildAnnotatedString {
+                                        if (cap.committedTailText.isNotEmpty()) {
+                                            append(cap.committedTailText)
+                                        }
+                                        val provisional = listOf(cap.partialOpenText, cap.partialTailText)
+                                            .filter { it.isNotEmpty() }
+                                            .joinToString(" ")
+                                        if (provisional.isNotEmpty()) {
+                                            if (cap.committedTailText.isNotEmpty()) append(" ")
+                                            withStyle(
+                                                SpanStyle(
+                                                    fontStyle = FontStyle.Italic,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            ) {
+                                                append(provisional)
+                                            }
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            } else if (cap.asrError != null) {
+                                Text(
+                                    text = cap.asrError,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = "Audio Level (RMS)",
@@ -587,7 +652,7 @@ private fun AudioCaptureCard(
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Change Language")
+                    Text("Select Language / Model")
                 }
                 if (captureState.isRunning) {
                     OutlinedButton(onClick = onRedetectLanguage) {

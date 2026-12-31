@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -26,15 +27,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.capson.app.models.ActiveDownloadState
+import com.capson.app.models.DownloadStage
 import com.capson.app.models.MilestoneRegistry
+import com.capson.app.models.TinyAsrPackEntry
 
 @Composable
 fun LanguageSelectorDialog(
     autoDetectEnabled: Boolean,
     currentLanguageCode: String,
     installedPackFileNames: Set<String>,
+    activeDownloads: Map<String, ActiveDownloadState> = emptyMap(),
     onSelectAutoDetect: () -> Unit,
     onSelectManualLanguage: (String) -> Unit,
+    onDownloadPackForLanguage: (code: String, pack: TinyAsrPackEntry) -> Unit = { _, _ -> },
     onDismiss: () -> Unit
 ) {
     var search by remember { mutableStateOf("") }
@@ -51,7 +57,7 @@ fun LanguageSelectorDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = "Select Recognition Language",
+                text = "Select Language & Model",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold
             )
@@ -93,7 +99,7 @@ fun LanguageSelectorDialog(
                 OutlinedTextField(
                     value = search,
                     onValueChange = { search = it },
-                    label = { Text("Search 75 languages") },
+                    label = { Text("Search 75 languages (e.g. English, Hindi, Japanese)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -102,18 +108,25 @@ fun LanguageSelectorDialog(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 260.dp),
+                        .heightIn(max = 270.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     items(allCodes, key = { it }) { code ->
                         val resolved = MilestoneRegistry.resolvePackForLanguage(code, installedPackFileNames)
                         val isSelected = !autoDetectEnabled &&
                             MilestoneRegistry.codeMatches(currentLanguageCode, code)
+                        val pack = resolved?.pack
+                        val download = pack?.let { activeDownloads[it.fileName] }
+
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    onSelectManualLanguage(code)
+                                    if (resolved != null && !resolved.isAlreadyInstalled && pack != null) {
+                                        onDownloadPackForLanguage(code, pack)
+                                    } else {
+                                        onSelectManualLanguage(code)
+                                    }
                                     onDismiss()
                                 }
                                 .padding(vertical = 4.dp),
@@ -135,7 +148,9 @@ fun LanguageSelectorDialog(
                                 val packInfo = when {
                                     resolved == null -> "No pack"
                                     resolved.isAlreadyInstalled -> "Installed (${resolved.pack.tzfFileName})"
-                                    else -> "Pack: ${resolved.pack.fileName} (${resolved.pack.sizeMiB} MiB)"
+                                    download != null && download.stage == DownloadStage.DOWNLOADING ->
+                                        "Downloading ${(download.progressFraction * 100).toInt()}%"
+                                    else -> "${resolved.pack.fileName} (${resolved.pack.sizeMiB} MiB)"
                                 }
                                 Text(
                                     text = packInfo,
@@ -146,6 +161,16 @@ fun LanguageSelectorDialog(
                                         MaterialTheme.colorScheme.onSurfaceVariant
                                     }
                                 )
+                            }
+                            if (resolved != null && !resolved.isAlreadyInstalled && pack != null && download == null) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        onDownloadPackForLanguage(code, pack)
+                                        onDismiss()
+                                    }
+                                ) {
+                                    Text("Get")
+                                }
                             }
                         }
                     }

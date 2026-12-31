@@ -2,10 +2,15 @@ package com.capson.app.overlay
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.text.SpannableStringBuilder
+import android.text.Spanned
 import android.text.TextUtils
+import android.text.style.StyleSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -27,6 +32,54 @@ private fun Context.dp(value: Int): Int =
         resources.displayMetrics
     ).roundToInt()
 
+private fun Context.dpFloat(value: Float): Float =
+    TypedValue.applyDimension(
+        TypedValue.COMPLEX_UNIT_DIP,
+        value,
+        resources.displayMetrics
+    )
+
+private fun applyAlphaToColor(argb: Int, opacity: Float): Int {
+    val alpha = (opacity.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
+    return (argb and 0x00FFFFFF) or (alpha shl 24)
+}
+
+class OutlinedSubtitleTextView(context: Context) : TextView(context) {
+    private var outlineEnabled = false
+    private var outlineWidthPx = 0f
+    private var outlineColor = Color.BLACK
+    private var fillColor = Color.WHITE
+
+    fun configureOutline(enabled: Boolean, widthPx: Float, color: Int, textColor: Int) {
+        outlineEnabled = enabled && widthPx > 0f
+        outlineWidthPx = widthPx
+        outlineColor = color
+        fillColor = textColor
+        setTextColor(textColor)
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        if (outlineEnabled) {
+            val savedStyle = paint.style
+            val savedWidth = paint.strokeWidth
+            val savedJoin = paint.strokeJoin
+
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = outlineWidthPx
+            paint.strokeJoin = Paint.Join.ROUND
+            setTextColor(outlineColor)
+            super.onDraw(canvas)
+
+            paint.style = savedStyle
+            paint.strokeWidth = savedWidth
+            paint.strokeJoin = savedJoin
+            setTextColor(fillColor)
+        }
+        super.onDraw(canvas)
+    }
+}
+
 @SuppressLint("ViewConstructor")
 class FloatingBubbleView(
     context: Context,
@@ -36,9 +89,7 @@ class FloatingBubbleView(
 ) : FrameLayout(context) {
 
     private val labelView: TextView
-    private val bgDrawable = GradientDrawable().apply {
-        shape = GradientDrawable.OVAL
-    }
+    private val bgDrawable = GradientDrawable()
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var downRawX = 0f
     private var downRawY = 0f
@@ -53,7 +104,7 @@ class FloatingBubbleView(
         labelView = TextView(context).apply {
             text = "CC"
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             gravity = Gravity.CENTER
         }
@@ -61,10 +112,7 @@ class FloatingBubbleView(
             labelView,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
         )
-        applyVisualState(
-            overlayState = OverlayState(),
-            captureState = CaptureState()
-        )
+        applyVisualState(OverlayState(), CaptureState())
     }
 
     fun applyVisualState(overlayState: OverlayState, captureState: CaptureState) {
@@ -73,9 +121,9 @@ class FloatingBubbleView(
             captureState.status == CaptureStatus.BLOCKED_OR_SILENT -> Color.parseColor("#DC2626")
             captureState.status == CaptureStatus.CAPTURING && captureState.vadSpeechProb >= 0.5f ->
                 Color.parseColor("#059669")
-            captureState.status == CaptureStatus.CAPTURING -> Color.parseColor("#2563EB")
+            captureState.status == CaptureStatus.CAPTURING -> overlayState.bubbleColorPreset.fillArgb
             captureState.status == CaptureStatus.PAUSED -> Color.parseColor("#B45309")
-            overlayState.isCaptionVisible -> Color.parseColor("#1D4ED8")
+            overlayState.isCaptionVisible -> overlayState.bubbleColorPreset.fillArgb
             else -> Color.parseColor("#334155")
         }
         val strokeColor = when {
@@ -83,11 +131,34 @@ class FloatingBubbleView(
             captureState.status == CaptureStatus.BLOCKED_OR_SILENT -> Color.parseColor("#FCA5A5")
             captureState.status == CaptureStatus.CAPTURING && captureState.vadSpeechProb >= 0.5f ->
                 Color.parseColor("#6EE7B7")
-            overlayState.isCaptionVisible -> Color.parseColor("#93C5FD")
+            overlayState.isCaptionVisible -> overlayState.bubbleColorPreset.strokeArgb
             else -> Color.parseColor("#64748B")
         }
-        bgDrawable.setColor(fillColor)
-        bgDrawable.setStroke(context.dp(2), strokeColor)
+
+        when (overlayState.bubbleShape) {
+            BubbleShapeStyle.CIRCLE -> {
+                bgDrawable.shape = GradientDrawable.OVAL
+                bgDrawable.setColor(fillColor)
+                bgDrawable.setStroke(context.dp(2), strokeColor)
+            }
+            BubbleShapeStyle.PILL -> {
+                bgDrawable.shape = GradientDrawable.RECTANGLE
+                bgDrawable.cornerRadius = context.dp(14).toFloat()
+                bgDrawable.setColor(fillColor)
+                bgDrawable.setStroke(context.dp(2), strokeColor)
+            }
+            BubbleShapeStyle.RING -> {
+                bgDrawable.shape = GradientDrawable.OVAL
+                bgDrawable.setColor(Color.parseColor("#CC0F172A"))
+                bgDrawable.setStroke(context.dp(3), strokeColor)
+            }
+        }
+
+        labelView.text = when (overlayState.bubbleLabelStyle) {
+            BubbleLabelStyle.CC -> "CC"
+            BubbleLabelStyle.LIVE_DOT ->
+                if (captureState.status == CaptureStatus.CAPTURING) "CC•" else "CC"
+        }
         alpha = overlayState.bubbleOpacity.coerceIn(0.35f, 1f)
     }
 
@@ -150,6 +221,7 @@ class QuickControlPanelView(
     private val onToggleCaptions: () -> Unit,
     private val onToggleReposition: () -> Unit,
     private val onHideBubble: () -> Unit,
+    private val onOpenCaptionSettings: () -> Unit,
     private val onOpenApp: () -> Unit,
     private val onStopOverlay: () -> Unit,
     private val onCloseMenu: () -> Unit
@@ -207,9 +279,9 @@ class QuickControlPanelView(
         }
         addView(subtitleLabel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
-        capturePrimaryButton = createMenuItem("Start Audio Capture", onStartOrTogglePauseCapture, Color.parseColor("#93C5FD"))
-        captureStopButton = createMenuItem("Stop Audio Capture", onStopCapture, Color.parseColor("#FDE68A"))
-        redetectLanguageButton = createMenuItem("Re-detect Language (TinyLID)", onRedetectLanguage, Color.parseColor("#A7F3D0"))
+        capturePrimaryButton = createMenuItem("Start Live Captions", onStartOrTogglePauseCapture, Color.parseColor("#93C5FD"))
+        captureStopButton = createMenuItem("Stop Captions", onStopCapture, Color.parseColor("#FDE68A"))
+        redetectLanguageButton = createMenuItem("Re-detect Language", onRedetectLanguage, Color.parseColor("#A7F3D0"))
         previewButton = createMenuItem("", onTogglePreview)
         captionsButton = createMenuItem("", onToggleCaptions)
         repositionButton = createMenuItem("", onToggleReposition)
@@ -220,8 +292,9 @@ class QuickControlPanelView(
         addView(previewButton)
         addView(captionsButton)
         addView(repositionButton)
+        addView(createMenuItem("Caption Settings", onOpenCaptionSettings))
         addView(createMenuItem("Hide Floating Button", onHideBubble))
-        addView(createMenuItem("Open CapsOn App", onOpenApp))
+        addView(createMenuItem("Open CapsOn Home", onOpenApp))
         addView(createMenuItem("Stop Overlay", onStopOverlay, accentColor = Color.parseColor("#FCA5A5")))
     }
 
@@ -234,7 +307,7 @@ class QuickControlPanelView(
             text = label
             setTextColor(accentColor)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setPadding(context.dp(8), context.dp(8), context.dp(8), context.dp(8))
+            setPadding(context.dp(8), context.dp(7), context.dp(8), context.dp(7))
             minimumWidth = context.dp(196)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
@@ -249,8 +322,11 @@ class QuickControlPanelView(
     }
 
     fun bind(state: OverlayState, captureState: CaptureState) {
+        val lang = captureState.languageState
         subtitleLabel.text = when {
             state.isRepositionMode -> "Reposition Mode (Drag subtitle box)"
+            captureState.isRunning && lang.languageCode != null ->
+                "${lang.displayLanguageName} • ${captureState.captionState.committedWordCount} words"
             captureState.isRunning || captureState.status == CaptureStatus.REQUESTING_CONSENT ->
                 captureState.statusMessage
             state.isCaptionVisible && state.isPreviewTextVisible -> "Overlay Preview Ready"
@@ -259,14 +335,14 @@ class QuickControlPanelView(
         }
 
         capturePrimaryButton.text = when (captureState.status) {
-            CaptureStatus.CAPTURING, CaptureStatus.BLOCKED_OR_SILENT -> "Pause Capture"
-            CaptureStatus.PAUSED -> "Resume Capture"
+            CaptureStatus.CAPTURING, CaptureStatus.BLOCKED_OR_SILENT -> "Pause Captions"
+            CaptureStatus.PAUSED -> "Resume Captions"
             CaptureStatus.REQUESTING_CONSENT -> "Waiting for Consent..."
             CaptureStatus.IDLE, CaptureStatus.ERROR ->
                 if (captureState.settings.microphoneFallbackEnabled) {
-                    "Start Mic Fallback Capture"
+                    "Start Captions (Mic)"
                 } else {
-                    "Start Audio Capture"
+                    "Start Live Captions"
                 }
         }
         captureStopButton.visibility = if (captureState.isRunning) View.VISIBLE else View.GONE
@@ -274,8 +350,8 @@ class QuickControlPanelView(
         previewButton.visibility = if (captureState.isRunning) View.GONE else View.VISIBLE
 
         previewButton.text = if (state.isPreviewTextVisible) "Hide Sample Preview" else "Show Sample Preview"
-        captionsButton.text = if (state.isCaptionVisible) "Hide Caption Overlay" else "Show Caption Overlay"
-        repositionButton.text = if (state.isRepositionMode) "Lock Caption Position" else "Move Caption Position"
+        captionsButton.text = if (state.isCaptionVisible) "Hide Subtitles" else "Show Subtitles"
+        repositionButton.text = if (state.isRepositionMode) "Lock Position" else "Move Subtitles"
     }
 }
 
@@ -288,11 +364,8 @@ class SubtitleOverlayView(
 ) : LinearLayout(context) {
 
     private val editHeaderRow: LinearLayout
-    private val subtitleCard: TextView
-    private val cardBackground = GradientDrawable().apply {
-        shape = GradientDrawable.RECTANGLE
-        cornerRadius = context.dp(10).toFloat()
-    }
+    private val subtitleCard: OutlinedSubtitleTextView
+    private val cardBackground = GradientDrawable()
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var downRawX = 0f
     private var downRawY = 0f
@@ -350,57 +423,162 @@ class SubtitleOverlayView(
             }
         )
 
-        subtitleCard = TextView(context).apply {
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
-            gravity = Gravity.CENTER
-            maxLines = 4
-            ellipsize = TextUtils.TruncateAt.END
-            setShadowLayer(4f, 0f, 2f, Color.BLACK)
-            setPadding(context.dp(14), context.dp(8), context.dp(14), context.dp(8))
-            background = cardBackground
-        }
+        subtitleCard = OutlinedSubtitleTextView(context)
         addView(subtitleCard, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
     }
 
-    fun bind(state: OverlayState, captureState: CaptureState, maxCardWidthPx: Int) {
+    fun bind(state: OverlayState, captureState: CaptureState, maxAllowedWidthPx: Int) {
+        val style = state.captionStyle
         allowDrag = state.isRepositionMode
         editHeaderRow.visibility = if (state.isRepositionMode) View.VISIBLE else View.GONE
 
-        val bgColor = if (captureState.isBlockedOrDrmSuspected) {
-            Color.parseColor("#D97F1D1D")
-        } else {
-            Color.parseColor("#C2090D16")
-        }
-        cardBackground.setColor(bgColor)
-        when {
-            state.isRepositionMode -> cardBackground.setStroke(context.dp(2), Color.parseColor("#60A5FA"))
-            captureState.isBlockedOrDrmSuspected -> cardBackground.setStroke(context.dp(1), Color.parseColor("#FCA5A5"))
-            else -> cardBackground.setStroke(0, Color.TRANSPARENT)
-        }
+        applyCaptionStyle(style, captureState.isBlockedOrDrmSuspected, state.isRepositionMode, maxAllowedWidthPx)
 
-        subtitleCard.maxWidth = maxCardWidthPx.coerceAtLeast(context.dp(180))
+        val cap = captureState.captionState
         val lang = captureState.languageState
-        subtitleCard.text = when {
+        val styledText: CharSequence = when {
             captureState.status == CaptureStatus.BLOCKED_OR_SILENT ->
                 "Audio capture blocked by active app or DRM (silence received)"
             captureState.status == CaptureStatus.PAUSED ->
-                "Capture paused • Permission kept alive (tap Resume)"
-            captureState.status == CaptureStatus.CAPTURING && lang.phase == LanguagePhase.DOWNLOADING_MODEL ->
-                "${lang.statusDetail}\nCaptions will begin as soon as the model is ready."
-            captureState.status == CaptureStatus.CAPTURING && lang.phase == LanguagePhase.MODEL_READY ->
-                "${lang.statusDetail}\nLive streaming transcription activates in Milestone 5."
-            captureState.status == CaptureStatus.CAPTURING && lang.phase != LanguagePhase.IDLE ->
-                lang.statusDetail
-            captureState.status == CaptureStatus.CAPTURING ->
-                "${captureState.statusMessage} • Live transcription arrives in M5"
+                "Captions paused • Tap Resume in floating menu"
             captureState.status == CaptureStatus.REQUESTING_CONSENT ->
                 "Waiting for Android screen/audio capture consent..."
+            captureState.status == CaptureStatus.CAPTURING && cap.hasAnyCaptionText ->
+                buildStyledCaptionSpan(
+                    committed = cap.committedTailText,
+                    open = cap.partialOpenText,
+                    tail = cap.partialTailText
+                )
+            captureState.status == CaptureStatus.CAPTURING && cap.isEngineLoadingModel ->
+                "Loading ${lang.displayLanguageName} TinyASR model..."
+            captureState.status == CaptureStatus.CAPTURING && lang.phase == LanguagePhase.DOWNLOADING_MODEL ->
+                "${lang.statusDetail}\nCaptions start automatically when download completes."
+            captureState.status == CaptureStatus.CAPTURING && lang.phase == LanguagePhase.MODEL_MISSING ->
+                lang.statusDetail
+            captureState.status == CaptureStatus.CAPTURING && lang.phase == LanguagePhase.MODEL_READY ->
+                "Listening (${lang.displayLanguageName})..."
+            captureState.status == CaptureStatus.CAPTURING ->
+                lang.statusDetail
             state.isPreviewTextVisible -> state.activeSubtitleText
-            state.isRepositionMode -> "Caption box position unlocked — drag anywhere"
+            state.isRepositionMode -> "Caption area unlocked — drag to desired spot"
             else -> ""
         }
+        subtitleCard.text = styledText
+    }
+
+    private fun applyCaptionStyle(
+        style: CaptionStyleConfig,
+        blockedSuspected: Boolean,
+        repositionMode: Boolean,
+        maxAllowedWidthPx: Int
+    ) {
+        val baseFamily = when (style.fontFamily) {
+            CaptionFontFamily.SANS_SERIF -> Typeface.SANS_SERIF
+            CaptionFontFamily.SERIF -> Typeface.SERIF
+            CaptionFontFamily.MONOSPACE -> Typeface.MONOSPACE
+            CaptionFontFamily.CASUAL -> Typeface.create("casual", Typeface.NORMAL)
+        }
+        val effectiveWeight = if (style.isBold) 700 else style.fontWeight.weightValue
+        subtitleCard.typeface = Typeface.create(baseFamily, effectiveWeight, style.isItalic)
+        subtitleCard.setTextSize(TypedValue.COMPLEX_UNIT_SP, style.fontSizeSp)
+        subtitleCard.letterSpacing = style.letterSpacingEm
+        subtitleCard.setLineSpacing(0f, style.lineSpacingMultiplier)
+
+        subtitleCard.gravity = when (style.textAlignment) {
+            CaptionTextAlign.LEFT -> Gravity.START
+            CaptionTextAlign.CENTER -> Gravity.CENTER_HORIZONTAL
+            CaptionTextAlign.RIGHT -> Gravity.END
+        }
+
+        if (style.autoLineWrap) {
+            subtitleCard.isSingleLine = false
+            subtitleCard.maxLines = style.maxLines
+            subtitleCard.ellipsize = TextUtils.TruncateAt.START
+        } else {
+            subtitleCard.isSingleLine = true
+            subtitleCard.maxLines = 1
+            subtitleCard.ellipsize = TextUtils.TruncateAt.END
+        }
+
+        val resolvedTextColor = applyAlphaToColor(style.textColorArgb, style.textOpacity)
+        if (style.textShadowEnabled) {
+            subtitleCard.setShadowLayer(
+                style.textShadowRadius,
+                0f,
+                2f,
+                Color.argb(210, 0, 0, 0)
+            )
+        } else {
+            subtitleCard.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        }
+
+        subtitleCard.configureOutline(
+            enabled = style.textOutlineEnabled,
+            widthPx = context.dpFloat(style.textOutlineWidthDp),
+            color = style.textOutlineColorArgb,
+            textColor = resolvedTextColor
+        )
+
+        val resolvedBgColor = if (blockedSuspected) {
+            Color.parseColor("#D97F1D1D")
+        } else {
+            applyAlphaToColor(style.backgroundColorArgb, style.effectiveBackgroundOpacity)
+        }
+        cardBackground.shape = GradientDrawable.RECTANGLE
+        cardBackground.cornerRadius = context.dp(style.cornerRadiusDp).toFloat()
+        cardBackground.setColor(resolvedBgColor)
+        when {
+            repositionMode -> cardBackground.setStroke(context.dp(2), Color.parseColor("#60A5FA"))
+            blockedSuspected -> cardBackground.setStroke(context.dp(1), Color.parseColor("#FCA5A5"))
+            else -> cardBackground.setStroke(0, Color.TRANSPARENT)
+        }
+
+        val padH = context.dp(style.paddingHorizontalDp)
+        val padV = context.dp(style.paddingVerticalDp)
+        subtitleCard.setPadding(padH, padV, padH, padV)
+        subtitleCard.background = cardBackground
+
+        val targetMaxW = ((maxAllowedWidthPx * (style.maxWidthPercent / 100f)).roundToInt())
+            .coerceAtLeast(context.dp(160))
+        subtitleCard.maxWidth = targetMaxW
+        val cardLp = subtitleCard.layoutParams as LayoutParams
+        if (style.backgroundWidthMode == CaptionBgWidthMode.FILL_MAX_WIDTH) {
+            cardLp.width = targetMaxW
+            subtitleCard.minWidth = targetMaxW
+        } else {
+            cardLp.width = LayoutParams.WRAP_CONTENT
+            subtitleCard.minWidth = 0
+        }
+        subtitleCard.layoutParams = cardLp
+    }
+
+    private fun buildStyledCaptionSpan(
+        committed: String,
+        open: String,
+        tail: String
+    ): CharSequence {
+        val sb = SpannableStringBuilder()
+        if (committed.isNotEmpty()) {
+            sb.append(committed)
+        }
+        val provisionalStart = sb.length
+        if (open.isNotEmpty()) {
+            if (sb.isNotEmpty()) sb.append(' ')
+            sb.append(open)
+        }
+        if (tail.isNotEmpty()) {
+            if (sb.isNotEmpty()) sb.append(' ')
+            sb.append(tail)
+        }
+        if (sb.length > provisionalStart) {
+            sb.setSpan(
+                StyleSpan(Typeface.ITALIC),
+                provisionalStart,
+                sb.length,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
+        return sb
     }
 
     @SuppressLint("ClickableViewAccessibility")
