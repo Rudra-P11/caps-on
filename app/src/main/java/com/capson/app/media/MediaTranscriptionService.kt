@@ -15,7 +15,6 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.capson.app.MainActivity
-import com.capson.app.R
 import com.capson.app.audio.AsrPreferencesRepository
 import com.capson.app.audio.CaptionWordFormatter
 import com.capson.app.diagnostics.DiagnosticLogRepository
@@ -523,7 +522,7 @@ class MediaTranscriptionService : Service() {
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_capson_stat)
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle(title)
             .setContentText(text)
             .setOngoing(true)
