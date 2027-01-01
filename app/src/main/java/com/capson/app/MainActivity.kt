@@ -4,18 +4,21 @@ import android.Manifest
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.Icon
@@ -29,6 +32,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -40,17 +44,26 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import kotlinx.coroutines.delay
+import com.capson.app.history.SrtFormatter
+import com.capson.app.history.TranscriptRepository
+import com.capson.app.media.MediaCaptionProject
+import com.capson.app.media.MediaCaptionRepository
 import com.capson.app.models.DeviceCompatibility
 import com.capson.app.models.OnboardingPreferences
 import com.capson.app.ui.screens.AppearanceScreen
 import com.capson.app.ui.screens.FirstLaunchLanguageDialog
 import com.capson.app.ui.screens.HistoryScreen
 import com.capson.app.ui.screens.HomeScreen
+import com.capson.app.ui.screens.MediaCaptionsScreen
+import com.capson.app.ui.screens.MediaPlayerScreen
 import com.capson.app.ui.screens.ModelsScreen
 import com.capson.app.ui.screens.PermissionSetupDialog
 import com.capson.app.ui.screens.SettingsScreen
 import com.capson.app.ui.theme.CapsOnTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private var pendingTabRoute by mutableStateOf<String?>(null)
@@ -80,24 +93,28 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private const val ROUTE_SETTINGS = "settings"
+
 private enum class TopDestination(
     val route: String,
     val label: String,
     val icon: ImageVector
 ) {
-    Home("home", "Home", Icons.Rounded.Home),
+    Home("home", "Live", Icons.Rounded.Home),
+    Media("media", "Movies", Icons.Rounded.Movie),
     Models("models", "Languages", Icons.Rounded.Translate),
     Style("style", "Style", Icons.Rounded.Subtitles),
-    History("history", "History", Icons.Rounded.History),
-    Settings("settings", "Settings", Icons.Rounded.Settings)
+    History("history", "History", Icons.Rounded.History)
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CapsOnApp(
     requestedRoute: String?,
     onConsumedRequestedRoute: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     val onboardingPrefs = remember { OnboardingPreferences(context) }
 
@@ -115,6 +132,31 @@ private fun CapsOnApp(
     }
     var preferredPacks by remember {
         mutableStateOf(onboardingPrefs.preferredPackFiles)
+    }
+    var activePlayerProject by remember { mutableStateOf<MediaCaptionProject?>(null) }
+    var pendingPlayerSrtContent by remember { mutableStateOf<String?>(null) }
+
+    val playerSrtExporter = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/x-subrip")
+    ) { destUri ->
+        val content = pendingPlayerSrtContent ?: return@rememberLauncherForActivityResult
+        pendingPlayerSrtContent = null
+        if (destUri != null) {
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(destUri)?.use { os ->
+                            os.write(content.toByteArray(Charsets.UTF_8))
+                        } ?: error("Cannot write destination")
+                    }.isSuccess
+                }
+                Toast.makeText(
+                    context,
+                    if (ok) "Saved .srt subtitle file" else "Failed to save .srt file",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
     }
 
     val recordAudioLauncher = rememberLauncherForActivityResult(
@@ -155,11 +197,16 @@ private fun CapsOnApp(
 
     LaunchedEffect(requestedRoute) {
         val target = requestedRoute ?: return@LaunchedEffect
+        activePlayerProject = null
         if (TopDestination.entries.any { it.route == target }) {
             navController.navigate(target) {
                 popUpTo(TopDestination.Home.route) { saveState = true }
                 launchSingleTop = true
                 restoreState = true
+            }
+        } else if (target == ROUTE_SETTINGS) {
+            navController.navigate(ROUTE_SETTINGS) {
+                launchSingleTop = true
             }
         }
         onConsumedRequestedRoute()
@@ -209,23 +256,70 @@ private fun CapsOnApp(
         )
     }
 
+    val openSettings = {
+        navController.navigate(ROUTE_SETTINGS) {
+            launchSingleTop = true
+        }
+    }
+
+    if (activePlayerProject != null) {
+        val proj = activePlayerProject!!
+        Scaffold(
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            modifier = Modifier.fillMaxSize()
+        ) { inner ->
+            Box(modifier = Modifier.padding(inner).fillMaxSize()) {
+                MediaPlayerScreen(
+                    project = proj,
+                    onBack = { activePlayerProject = null },
+                    onExportSrt = { targetProj ->
+                        val srt = SrtFormatter.formatSrt(targetProj.words)
+                        if (srt.isEmpty()) {
+                            Toast.makeText(context, "No timed words in this subtitle project", Toast.LENGTH_SHORT).show()
+                        } else {
+                            pendingPlayerSrtContent = srt
+                            playerSrtExporter.launch("${MediaCaptionRepository.suggestedSrtBaseName(targetProj)}.srt")
+                        }
+                    },
+                    onSaveToHistory = { targetProj ->
+                        TranscriptRepository.saveOrUpdateSessionAsync(
+                            context = context,
+                            id = "media_${targetProj.id}",
+                            createdAtMs = targetProj.createdAtMs,
+                            languageCode = targetProj.languageCode,
+                            sourceMode = if (targetProj.hasVideo) "Movie/Video file" else "Audio file",
+                            fullText = targetProj.fullText,
+                            words = targetProj.words,
+                            forceEvenIfDisabled = true
+                        )
+                        Toast.makeText(context, "Saved '${targetProj.title}' to History", Toast.LENGTH_SHORT).show()
+                    }
+                )
+            }
+        }
+        return
+    }
+
+    val showBottomBar = currentRoute != ROUTE_SETTINGS
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         bottomBar = {
-            NavigationBar {
-                TopDestination.entries.forEach { dest ->
-                    NavigationBarItem(
-                        selected = currentRoute == dest.route,
-                        onClick = {
-                            navController.navigate(dest.route) {
-                                popUpTo(TopDestination.Home.route) { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
-                        },
-                        icon = { Icon(imageVector = dest.icon, contentDescription = dest.label) },
-                        label = { Text(dest.label) }
-                    )
+            if (showBottomBar) {
+                NavigationBar {
+                    TopDestination.entries.forEach { dest ->
+                        NavigationBarItem(
+                            selected = currentRoute == dest.route,
+                            onClick = {
+                                navController.navigate(dest.route) {
+                                    popUpTo(TopDestination.Home.route) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
+                            icon = { Icon(imageVector = dest.icon, contentDescription = dest.label) },
+                            label = { Text(dest.label) }
+                        )
+                    }
                 }
             }
         }
@@ -244,7 +338,14 @@ private fun CapsOnApp(
                                 restoreState = true
                             }
                         },
-                        onOpenPermissionPopup = { showPermissionPopup = true }
+                        onOpenPermissionPopup = { showPermissionPopup = true },
+                        onOpenSettings = openSettings
+                    )
+                }
+                composable(TopDestination.Media.route) {
+                    MediaCaptionsScreen(
+                        onOpenSettings = openSettings,
+                        onWatchProject = { project -> activePlayerProject = project }
                     )
                 }
                 composable(TopDestination.Models.route) {
@@ -259,10 +360,11 @@ private fun CapsOnApp(
                 composable(TopDestination.History.route) {
                     HistoryScreen()
                 }
-                composable(TopDestination.Settings.route) {
+                composable(ROUTE_SETTINGS) {
                     SettingsScreen(
                         onOpenLanguagePrompt = { showLanguageDialog = true },
-                        onOpenPermissionPopup = { showPermissionPopup = true }
+                        onOpenPermissionPopup = { showPermissionPopup = true },
+                        onBack = { navController.popBackStack() }
                     )
                 }
             }
