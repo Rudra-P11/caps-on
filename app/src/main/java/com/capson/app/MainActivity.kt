@@ -382,7 +382,14 @@ private fun CapsOnApp(
                     SettingsScreen(
                         onOpenLanguagePrompt = { showLanguageDialog = true },
                         onOpenPermissionPopup = { showPermissionPopup = true },
-                        onBack = { navController.popBackStack() }
+                        onBack = {
+                            if (!navController.popBackStack()) {
+                                navController.navigate(TopDestination.Home.route) {
+                                    popUpTo(TopDestination.Home.route) { inclusive = true }
+                                    launchSingleTop = true
+                                }
+                            }
+                        }
                     )
                 }
             }

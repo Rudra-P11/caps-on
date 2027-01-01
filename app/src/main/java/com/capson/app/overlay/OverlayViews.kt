@@ -259,26 +259,16 @@ class FloatingBubbleView(
 @SuppressLint("ViewConstructor")
 class QuickControlPanelView(
     context: Context,
-    private val onStartOrTogglePauseCapture: () -> Unit,
-    private val onStopCapture: () -> Unit,
-    private val onRedetectLanguage: () -> Unit,
-    private val onTogglePreview: () -> Unit,
+    private val onToggleLiveCast: () -> Unit,
     private val onToggleCaptions: () -> Unit,
-    private val onToggleReposition: () -> Unit,
-    private val onHideBubble: () -> Unit,
-    private val onOpenCaptionSettings: () -> Unit,
-    private val onOpenApp: () -> Unit,
-    private val onStopOverlay: () -> Unit,
+    private val onOpenSettings: () -> Unit,
     private val onCloseMenu: () -> Unit
 ) : LinearLayout(context) {
 
     private val subtitleLabel: TextView
-    private val capturePrimaryButton: TextView
-    private val captureStopButton: TextView
-    private val redetectLanguageButton: TextView
-    private val previewButton: TextView
+    private val liveCastButton: TextView
     private val captionsButton: TextView
-    private val repositionButton: TextView
+    private val settingsButton: TextView
 
     init {
         orientation = VERTICAL
@@ -288,8 +278,8 @@ class QuickControlPanelView(
         elevation = context.dp(10).toFloat()
         background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = context.dp(14).toFloat()
-            setColor(Color.parseColor("#EB0F172A"))
+            cornerRadius = context.dp(16).toFloat()
+            setColor(Color.parseColor("#F00F172A"))
             setStroke(context.dp(1), Color.parseColor("#334155"))
         }
 
@@ -320,27 +310,17 @@ class QuickControlPanelView(
         subtitleLabel = TextView(context).apply {
             setTextColor(Color.parseColor("#93C5FD"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setPadding(0, context.dp(2), 0, context.dp(6))
+            setPadding(0, context.dp(2), 0, context.dp(8))
         }
         addView(subtitleLabel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
-        capturePrimaryButton = createMenuItem("Start Live Captions", onStartOrTogglePauseCapture, Color.parseColor("#93C5FD"))
-        captureStopButton = createMenuItem("Stop Captions", onStopCapture, Color.parseColor("#FDE68A"))
-        redetectLanguageButton = createMenuItem("Re-detect Language", onRedetectLanguage, Color.parseColor("#A7F3D0"))
-        previewButton = createMenuItem("", onTogglePreview)
-        captionsButton = createMenuItem("", onToggleCaptions)
-        repositionButton = createMenuItem("", onToggleReposition)
+        liveCastButton = createMenuItem("Live Cast: Off", onToggleLiveCast)
+        captionsButton = createMenuItem("Captions: On", onToggleCaptions)
+        settingsButton = createMenuItem("Settings  →", onOpenSettings, Color.parseColor("#E2E8F0"))
 
-        addView(capturePrimaryButton)
-        addView(captureStopButton)
-        addView(redetectLanguageButton)
-        addView(previewButton)
+        addView(liveCastButton)
         addView(captionsButton)
-        addView(repositionButton)
-        addView(createMenuItem("Subtitle Style", onOpenCaptionSettings))
-        addView(createMenuItem("Hide Floating Button", onHideBubble))
-        addView(createMenuItem("Open CapsOn", onOpenApp))
-        addView(createMenuItem("Close Overlay", onStopOverlay, accentColor = Color.parseColor("#FCA5A5")))
+        addView(settingsButton)
     }
 
     private fun createMenuItem(
@@ -351,52 +331,62 @@ class QuickControlPanelView(
         return TextView(context).apply {
             text = label
             setTextColor(accentColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setPadding(context.dp(8), context.dp(7), context.dp(8), context.dp(7))
-            minimumWidth = context.dp(196)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setPadding(context.dp(12), context.dp(9), context.dp(12), context.dp(9))
+            minimumWidth = context.dp(206)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = context.dp(8).toFloat()
+                cornerRadius = context.dp(10).toFloat()
                 setColor(Color.parseColor("#1E293B"))
             }
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = context.dp(4)
+                topMargin = context.dp(6)
             }
             setOnClickListener { action() }
         }
     }
 
+    private fun styleButton(button: TextView, bgHex: String, textHex: String) {
+        button.setTextColor(Color.parseColor(textHex))
+        (button.background as? GradientDrawable)?.setColor(Color.parseColor(bgHex))
+    }
+
     fun bind(state: OverlayState, captureState: CaptureState) {
         val lang = captureState.languageState
         subtitleLabel.text = when {
-            state.isRepositionMode -> "Reposition Mode (Drag subtitle box)"
             captureState.isRunning && lang.languageCode != null ->
-                "${lang.displayLanguageName} • ${captureState.captionState.committedWordCount} words"
-            captureState.isRunning || captureState.status == CaptureStatus.REQUESTING_CONSENT ->
-                captureState.statusMessage
-            state.isCaptionVisible && state.isPreviewTextVisible -> "Overlay Preview Ready"
-            state.isCaptionVisible -> "Overlay Ready"
-            else -> "Captions Hidden"
+                "Live • ${lang.displayLanguageName} (${captureState.captionState.committedWordCount}w)"
+            captureState.isRunning -> "Live Cast active"
+            captureState.status == CaptureStatus.REQUESTING_CONSENT -> "Confirming screen cast..."
+            state.isCaptionVisible -> "Captions visible"
+            else -> "Captions hidden"
         }
 
-        capturePrimaryButton.text = when (captureState.status) {
-            CaptureStatus.CAPTURING, CaptureStatus.BLOCKED_OR_SILENT -> "Pause Captions"
-            CaptureStatus.PAUSED -> "Resume Captions"
-            CaptureStatus.REQUESTING_CONSENT -> "Waiting for Consent..."
-            CaptureStatus.IDLE, CaptureStatus.ERROR ->
-                if (captureState.settings.microphoneFallbackEnabled) {
-                    "Start Captions (Mic)"
-                } else {
-                    "Start Live Captions"
-                }
+        val liveCastActive = captureState.isRunning || captureState.status == CaptureStatus.REQUESTING_CONSENT
+        if (liveCastActive) {
+            liveCastButton.text = if (captureState.status == CaptureStatus.PAUSED) {
+                "Live Cast: Paused • Turn Off"
+            } else {
+                "Live Cast: On • Turn Off"
+            }
+            styleButton(liveCastButton, "#14532D", "#86EFAC")
+        } else {
+            liveCastButton.text = if (captureState.settings.microphoneFallbackEnabled) {
+                "Live Cast: Off • Start (Mic)"
+            } else {
+                "Live Cast: Off • Turn On"
+            }
+            styleButton(liveCastButton, "#1E293B", "#93C5FD")
         }
-        captureStopButton.visibility = if (captureState.isRunning) View.VISIBLE else View.GONE
-        redetectLanguageButton.visibility = if (captureState.isRunning) View.VISIBLE else View.GONE
-        previewButton.visibility = if (captureState.isRunning) View.GONE else View.VISIBLE
 
-        previewButton.text = if (state.isPreviewTextVisible) "Hide Sample Preview" else "Show Sample Preview"
-        captionsButton.text = if (state.isCaptionVisible) "Hide Subtitles" else "Show Subtitles"
-        repositionButton.text = if (state.isRepositionMode) "Lock Position" else "Move Subtitles"
+        if (state.isCaptionVisible) {
+            captionsButton.text = "Captions: On • Hide"
+            styleButton(captionsButton, "#1E3A8A", "#BFDBFE")
+        } else {
+            captionsButton.text = "Captions: Off • Show"
+            styleButton(captionsButton, "#1E293B", "#CBD5E1")
+        }
     }
 }
 

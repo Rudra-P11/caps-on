@@ -110,6 +110,56 @@ object TranscriptRepository {
         }
     }
 
+    fun updateTranscript(
+        context: Context,
+        id: String,
+        newTitle: String,
+        newFullText: String
+    ) {
+        val appCtx = context.applicationContext
+        ensureLoaded(appCtx)
+        val existing = _records.value.firstOrNull { it.id == id } ?: return
+        val cleanedText = newFullText.trim()
+        val cleanedTitle = newTitle.trim().ifEmpty {
+            buildTitle(cleanedText, existing.languageCode)
+        }
+        val updatedWords = if (cleanedText == existing.fullText.trim()) {
+            existing.words
+        } else {
+            val startSec = existing.words.firstOrNull()?.startSec ?: 0f
+            val endSec = existing.words.lastOrNull()?.endSec ?: existing.durationSec
+            SrtFormatter.remapTextOntoSpan(
+                spanStartSec = startSec,
+                spanEndSec = endSec,
+                newText = cleanedText,
+                originalWords = existing.words
+            )
+        }
+        val updated = existing.copy(
+            title = cleanedTitle,
+            fullText = cleanedText,
+            words = updatedWords,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        ioScope.launch {
+            val dir = transcriptsDir(appCtx)
+            val target = File(dir, "$id.json")
+            val tmp = File(dir, "$id.json.tmp")
+            val json = encodeRecord(updated)
+            synchronized(fileLock) {
+                runCatching {
+                    tmp.writeText(json)
+                    if (target.exists()) target.delete()
+                    check(tmp.renameTo(target)) { "Failed to rename $id.json" }
+                    refreshFromDisk(appCtx)
+                }.onFailure { err ->
+                    tmp.delete()
+                    DiagnosticLogRepository.log("History", "Failed updating transcript $id: ${err.message}", isError = true)
+                }
+            }
+        }
+    }
+
     fun deleteTranscript(context: Context, id: String) {
         val appCtx = context.applicationContext
         ensureLoaded(appCtx)

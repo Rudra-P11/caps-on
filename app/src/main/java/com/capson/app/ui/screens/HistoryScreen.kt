@@ -28,10 +28,13 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material3.AlertDialog
@@ -43,6 +46,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -88,9 +92,24 @@ fun HistoryScreen() {
     val captureState by CaptureRepository.state.collectAsStateWithLifecycle()
 
     var selectedRecord by remember { mutableStateOf<TranscriptRecord?>(null) }
+    var editingRecord by remember { mutableStateOf<TranscriptRecord?>(null) }
     var showClearAllConfirm by remember { mutableStateOf(false) }
     var pendingDeleteRecord by remember { mutableStateOf<TranscriptRecord?>(null) }
     var pendingExportText by remember { mutableStateOf<String?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
+
+    val filteredRecords = remember(records, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) {
+            records
+        } else {
+            records.filter { rec ->
+                rec.title.contains(q, ignoreCase = true) ||
+                    rec.fullText.contains(q, ignoreCase = true) ||
+                    MilestoneRegistry.displayNameForLanguage(rec.languageCode).contains(q, ignoreCase = true)
+            }
+        }
+    }
 
     val srtExporter = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/x-subrip")
@@ -160,6 +179,10 @@ fun HistoryScreen() {
             onCopy = { label, text ->
                 copyToClipboard(context, label, text)
             },
+            onEdit = {
+                selectedRecord = null
+                editingRecord = liveRecord
+            },
             onExportSrt = { exportSrtForRecord(liveRecord) },
             onExportTxt = { exportTxtForRecord(liveRecord) },
             onShare = { subject, body -> sharePlainText(context, subject, body) },
@@ -168,6 +191,19 @@ fun HistoryScreen() {
                 pendingDeleteRecord = liveRecord
             },
             onDismiss = { selectedRecord = null }
+        )
+    }
+
+    editingRecord?.let { rec ->
+        val liveRecord = records.firstOrNull { it.id == rec.id } ?: rec
+        EditTranscriptDialog(
+            record = liveRecord,
+            onSave = { newTitle, newText ->
+                TranscriptRepository.updateTranscript(context, liveRecord.id, newTitle, newText)
+                editingRecord = null
+                Toast.makeText(context, "Saved transcript changes", Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { editingRecord = null }
         )
     }
 
@@ -246,6 +282,24 @@ fun HistoryScreen() {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (records.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    singleLine = true,
+                    placeholder = { Text("Search transcripts or language...") },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Rounded.Clear, contentDescription = "Clear search")
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
 
         if (captureState.isRunning && captureState.captionState.committedWordCount > 0) {
@@ -345,18 +399,39 @@ fun HistoryScreen() {
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Start live captions on any video or audio stream. Finalized speech turns save here automatically with word-level timestamps.",
+                            text = "Turn on Live Cast on any video or audio stream. Finalized speech turns save here automatically with word-level timestamps.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
             }
+        } else if (filteredRecords.isEmpty()) {
+            item {
+                Card {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "No transcripts match \"$searchQuery\"",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        TextButton(onClick = { searchQuery = "" }) {
+                            Text("Clear Search")
+                        }
+                    }
+                }
+            }
         } else {
-            items(records, key = { it.id }) { record ->
+            items(filteredRecords, key = { it.id }) { record ->
                 TranscriptCard(
                     record = record,
                     onOpen = { selectedRecord = record },
+                    onEdit = { editingRecord = record },
                     onCopy = { copyToClipboard(context, record.title, record.fullText) },
                     onExportSrt = { exportSrtForRecord(record) },
                     onDelete = { pendingDeleteRecord = record }
@@ -372,6 +447,7 @@ fun HistoryScreen() {
 private fun TranscriptCard(
     record: TranscriptRecord,
     onOpen: () -> Unit,
+    onEdit: () -> Unit,
     onCopy: () -> Unit,
     onExportSrt: () -> Unit,
     onDelete: () -> Unit
@@ -438,6 +514,13 @@ private fun TranscriptCard(
                 TextButton(onClick = onOpen) {
                     Text("Open")
                 }
+                IconButton(onClick = onEdit) {
+                    Icon(
+                        imageVector = Icons.Rounded.Edit,
+                        contentDescription = "Edit transcript",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
                 IconButton(onClick = onCopy) {
                     Icon(
                         imageVector = Icons.Rounded.ContentCopy,
@@ -472,6 +555,7 @@ private fun TranscriptCard(
 private fun TranscriptDetailDialog(
     record: TranscriptRecord,
     onCopy: (label: String, text: String) -> Unit,
+    onEdit: () -> Unit,
     onExportSrt: () -> Unit,
     onExportTxt: () -> Unit,
     onShare: (subject: String, body: String) -> Unit,
@@ -548,6 +632,15 @@ private fun TranscriptDetailDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    OutlinedButton(onClick = onEdit) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Edit")
+                    }
                     OutlinedButton(onClick = { onCopy(record.title, activeContent) }) {
                         Icon(
                             imageVector = Icons.Rounded.ContentCopy,
@@ -595,6 +688,59 @@ private fun TranscriptDetailDialog(
         confirmButton = {
             TextButton(onClick = onDismiss) {
                 Text("Close")
+            }
+        }
+    )
+}
+
+@Composable
+private fun EditTranscriptDialog(
+    record: TranscriptRecord,
+    onSave: (title: String, fullText: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var title by remember(record.id) { mutableStateOf(record.title) }
+    var text by remember(record.id) { mutableStateOf(record.fullText) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Edit Transcript",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    singleLine = true,
+                    label = { Text("Title") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    label = { Text("Transcript Text (.SRT timings preserved)") },
+                    minLines = 4,
+                    maxLines = 10,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(title, text) },
+                enabled = text.isNotBlank()
+            ) {
+                Text("Save")
             }
         }
     )

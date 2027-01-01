@@ -108,12 +108,12 @@ fun PermissionSetupDialog(
                 PermissionDialogItem(
                     title = "Unrestricted Background Battery (Recommended)",
                     description = if (snapshot.isSamsungDevice) {
-                        "Recommended on Samsung One UI so long videos don't pause captions."
+                        "Open App Info → Battery → select Unrestricted so Samsung One UI never pauses long captions."
                     } else {
-                        "Keeps live captions active during long playback sessions."
+                        "Open App Info → Battery → select Unrestricted so live captions stay active on long videos."
                     },
                     granted = snapshot.isIgnoringBatteryOptimizations,
-                    actionLabel = "Allow",
+                    actionLabel = "App Info",
                     onClick = onRequestBatteryUnrestricted
                 )
             }

@@ -24,12 +24,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -144,6 +147,10 @@ fun ModelsScreen(
                 pack.languageCodes.any { it.lowercase().contains(q) }
             matchesFilter && matchesSearch
         }
+    }
+
+    if (showPrivacyPolicy) {
+        PrivacyPolicyDialog(onDismiss = { showPrivacyPolicy = false })
     }
 
     LazyColumn(
@@ -531,6 +538,7 @@ fun SettingsScreen(
 
     var showLanguageSelector by remember { mutableStateOf(false) }
     var showAdvancedTuning by remember { mutableStateOf(false) }
+    var showPrivacyPolicy by remember { mutableStateOf(false) }
     var showDiagnostics by remember { mutableStateOf(false) }
     var showLogs by remember { mutableStateOf(false) }
     var selfTestRunning by remember { mutableStateOf(false) }
@@ -581,6 +589,10 @@ fun SettingsScreen(
             onDeletePack = { pack -> ModelDownloadManager.deletePackOrPartial(context, pack) },
             onDismiss = { showLanguageSelector = false }
         )
+    }
+
+    if (showPrivacyPolicy) {
+        PrivacyPolicyDialog(onDismiss = { showPrivacyPolicy = false })
     }
 
     LazyColumn(
@@ -867,6 +879,12 @@ fun SettingsScreen(
                             TranscriptRepository.setSaveEnabled(context, checked)
                         }
                     )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedButton(onClick = { showPrivacyPolicy = true }) {
+                        Icon(Icons.Rounded.Security, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Read Privacy Policy")
+                    }
                 }
             }
         }
@@ -885,7 +903,7 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "CapsOn v${BuildConfig.VERSION_NAME} • On-device speech engine",
+                        text = "CapsOn v${BuildConfig.VERSION_NAME} • 100% On-device speech engine\nFor reliable long captions, open Battery Settings → set Battery to Unrestricted.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -901,7 +919,14 @@ fun SettingsScreen(
                             Text("Popular Languages")
                         }
                         OutlinedButton(onClick = { DeviceCompatibility.openAppDetailsSettings(context) }) {
-                            Text("App Info")
+                            Icon(Icons.Rounded.BatteryChargingFull, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Battery Settings")
+                        }
+                        OutlinedButton(onClick = { showPrivacyPolicy = true }) {
+                            Icon(Icons.Rounded.Security, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Privacy Policy")
                         }
                     }
 
@@ -1035,4 +1060,70 @@ private fun SettingToggleRow(
             onCheckedChange = onCheckedChange
         )
     }
+}
+
+@Composable
+private fun PrivacyPolicyDialog(onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.Security,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "CapsOn Privacy Policy",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "100% On-Device Speech Processing",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "All captured app audio, speaker microphone input, and selected movie files are processed strictly locally on your device using TinyASR, TinyLID, Silero VAD, and TinyPAR. No audio is ever uploaded, recorded to external servers, or shared with third parties.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "Network Usage",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Internet access is only used when downloading offline speech language packs that you request from Hugging Face. Once downloaded, CapsOn runs completely offline.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "Analytics & Data Control",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "CapsOn contains zero ads, zero tracking SDKs, and zero telemetry uploads. Saved transcripts, movie subtitle projects, and downloaded models remain on your phone and can be deleted anytime inside History, Movies, or Languages.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        }
+    )
 }

@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.ClosedCaptionDisabled
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
@@ -44,6 +45,8 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -96,6 +99,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.capson.app.history.SrtCue
 import com.capson.app.history.SrtFormatter
 import com.capson.app.media.MediaCaptionProject
 import com.capson.app.media.MediaCaptionRepository
@@ -130,11 +134,17 @@ fun MediaPlayerScreen(
 
     LaunchedEffect(Unit) {
         OverlayRepository.ensureLoaded(context)
+        MediaCaptionRepository.ensureLoaded(context)
     }
 
     val overlayState by OverlayRepository.state.collectAsStateWithLifecycle()
+    val allProjects by MediaCaptionRepository.projects.collectAsStateWithLifecycle()
+    val liveProject = remember(project.id, allProjects) {
+        allProjects.firstOrNull { it.id == project.id } ?: project
+    }
     val captionStyle = overlayState.captionStyle
-    val cues = remember(project.id, project.words) { project.cues }
+    val cues = remember(liveProject.id, liveProject.words) { liveProject.cues }
+    var editingCue by remember { mutableStateOf<SrtCue?>(null) }
 
     var isFullscreen by remember { mutableStateOf(false) }
     var showControls by remember { mutableStateOf(true) }
@@ -256,6 +266,50 @@ fun MediaPlayerScreen(
         if (!subtitlesEnabled) null else MediaSubtitleSync.findActiveCue(cues, positionMs, subtitleOffsetMs)
     }
 
+    editingCue?.let { cue ->
+        var draftText by remember(cue.index, cue.text) { mutableStateOf(cue.text) }
+        AlertDialog(
+            onDismissRequest = { editingCue = null },
+            title = {
+                Text(
+                    text = "Edit Subtitle (${SrtFormatter.formatTimestamp(cue.startSec).substringBefore(',')})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                OutlinedTextField(
+                    value = draftText,
+                    onValueChange = { draftText = it },
+                    minLines = 2,
+                    maxLines = 5,
+                    label = { Text("Subtitle Dialogue") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { editingCue = null }) {
+                    Text("Cancel")
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        MediaCaptionRepository.updateCueText(
+                            context = context,
+                            projectId = liveProject.id,
+                            cueIndex = cue.index,
+                            newText = draftText
+                        )
+                        editingCue = null
+                    }
+                ) {
+                    Text("Save Line")
+                }
+            }
+        )
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -372,7 +426,7 @@ fun MediaPlayerScreen(
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = project.title,
+                                text = liveProject.title,
                                 color = Color.White,
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
@@ -380,7 +434,7 @@ fun MediaPlayerScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${MilestoneRegistry.displayNameForLanguage(project.languageCode)} • ${cues.size} cues",
+                                text = "${MilestoneRegistry.displayNameForLanguage(liveProject.languageCode)} • ${cues.size} cues",
                                 color = Color(0xFFCBD5E1),
                                 style = MaterialTheme.typography.labelSmall
                             )
@@ -527,12 +581,12 @@ fun MediaPlayerScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    OutlinedButton(onClick = { onExportSrt(project) }) {
+                    OutlinedButton(onClick = { onExportSrt(liveProject) }) {
                         Icon(Icons.Rounded.Download, null, Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Save .srt")
                     }
-                    OutlinedButton(onClick = { onSaveToHistory(project) }) {
+                    OutlinedButton(onClick = { onSaveToHistory(liveProject) }) {
                         Icon(Icons.Rounded.BookmarkAdd, null, Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Copy to History")
@@ -619,8 +673,8 @@ fun MediaPlayerScreen(
                                     }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                                    verticalAlignment = Alignment.Top
+                                    modifier = Modifier.padding(start = 12.dp, top = 7.dp, bottom = 7.dp, end = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
                                         text = SrtFormatter.formatTimestamp(cue.startSec).substringBefore(','),
@@ -640,8 +694,24 @@ fun MediaPlayerScreen(
                                             MaterialTheme.colorScheme.onPrimaryContainer
                                         } else {
                                             MaterialTheme.colorScheme.onSurface
-                                        }
+                                        },
+                                        modifier = Modifier.weight(1f)
                                     )
+                                    IconButton(
+                                        onClick = { editingCue = cue },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Edit,
+                                            contentDescription = "Edit subtitle line",
+                                            modifier = Modifier.size(16.dp),
+                                            tint = if (isActive) {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }

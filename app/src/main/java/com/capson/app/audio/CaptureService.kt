@@ -139,10 +139,15 @@ class CaptureService : Service() {
             getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         val projection = runCatching {
             projectionManager.getMediaProjection(resultCode, dataIntent)
+        }.onFailure { err ->
+            DiagnosticLogRepository.log("Capture", "getMediaProjection failed: ${err.message}", isError = true)
         }.getOrNull()
 
         if (projection == null) {
-            stopAllCaptureAndSelf("Failed to initialize MediaProjection session.")
+            stopAllCaptureAndSelf(
+                errorMessage = "Screen cast session could not start on this device. Retry Live Cast or switch to Speaker Mic.",
+                castBlockedBySystem = true
+            )
             return
         }
 
@@ -248,7 +253,10 @@ class CaptureService : Service() {
         }
     }
 
-    private fun stopAllCaptureAndSelf(errorMessage: String?) {
+    private fun stopAllCaptureAndSelf(
+        errorMessage: String?,
+        castBlockedBySystem: Boolean = false
+    ) {
         if (errorMessage != null) {
             DiagnosticLogRepository.log("Capture", "Capture stopped with error: $errorMessage", isError = true)
         } else {
@@ -262,7 +270,7 @@ class CaptureService : Service() {
         asrEngine = null
         releaseProjection()
         unregisterPlaybackMonitor()
-        CaptureRepository.setIdle(errorMessage)
+        CaptureRepository.setIdle(errorMessage, castBlockedBySystem)
         CapsOnTileService.requestRefresh(this)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()

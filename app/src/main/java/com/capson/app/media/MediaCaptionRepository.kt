@@ -4,6 +4,7 @@ import android.content.Context
 import com.capson.app.audio.CaptionWordFormatter
 import com.capson.app.diagnostics.DiagnosticLogRepository
 import com.capson.app.history.SrtCue
+import com.capson.app.history.SrtFormatter
 import com.capson.app.nativebridge.AsrWord
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -164,6 +165,29 @@ object MediaCaptionRepository {
         val updated = existing.copy(
             lastPlaybackPositionMs = positionMs.coerceAtLeast(0L),
             subtitleOffsetMs = subtitleOffsetMs,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        ioScope.launch {
+            saveProjectSync(appCtx, updated)
+        }
+    }
+
+    fun updateCueText(
+        context: Context,
+        projectId: String,
+        cueIndex: Int,
+        newText: String
+    ) {
+        val appCtx = context.applicationContext
+        ensureLoaded(appCtx)
+        val existing = _projects.value.firstOrNull { it.id == projectId } ?: return
+        val updatedWords = SrtFormatter.replaceCueWords(
+            words = existing.words,
+            cueIndex = cueIndex,
+            newText = newText
+        )
+        val updated = existing.copy(
+            words = updatedWords,
             updatedAtMs = System.currentTimeMillis()
         )
         ioScope.launch {

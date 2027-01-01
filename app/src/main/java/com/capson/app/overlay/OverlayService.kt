@@ -469,63 +469,36 @@ class OverlayService : Service() {
 
         val view = menuView ?: QuickControlPanelView(
             context = windowContext,
-            onStartOrTogglePauseCapture = {
+            onToggleLiveCast = {
                 OverlayRepository.closeQuickMenu()
-                when (latestCaptureState.status) {
-                    CaptureStatus.CAPTURING, CaptureStatus.BLOCKED_OR_SILENT ->
-                        CaptureService.pause(this)
-                    CaptureStatus.PAUSED -> {
-                        OverlayRepository.setCaptionVisible(true)
-                        CaptureService.resume(this)
-                    }
-                    CaptureStatus.IDLE, CaptureStatus.ERROR -> {
-                        OverlayRepository.setCaptionVisible(true)
-                        CaptureService.startRequestedMode(this)
-                    }
-                    CaptureStatus.REQUESTING_CONSENT -> {}
+                if (latestCaptureState.isRunning ||
+                    latestCaptureState.status == CaptureStatus.REQUESTING_CONSENT
+                ) {
+                    CaptureService.stop(this)
+                } else {
+                    OverlayRepository.setCaptionVisible(true)
+                    CaptureService.startRequestedMode(this)
                 }
-            },
-            onStopCapture = {
-                OverlayRepository.closeQuickMenu()
-                CaptureService.stop(this)
-            },
-            onRedetectLanguage = {
-                OverlayRepository.closeQuickMenu()
-                CaptureRepository.enableAutoDetectAndApply(this)
-            },
-            onTogglePreview = {
-                OverlayRepository.setPreviewTextVisible(this, !latestOverlayState.isPreviewTextVisible)
-                OverlayRepository.closeQuickMenu()
             },
             onToggleCaptions = {
                 OverlayRepository.toggleCaptionVisible()
                 OverlayRepository.closeQuickMenu()
             },
-            onToggleReposition = {
-                OverlayRepository.toggleRepositionMode()
-            },
-            onHideBubble = {
-                OverlayRepository.setBubbleVisible(false)
-            },
-            onOpenCaptionSettings = {
+            onOpenSettings = {
                 OverlayRepository.closeQuickMenu()
-                startActivity(
-                    Intent(this, MainActivity::class.java)
-                        .putExtra(MainActivity.EXTRA_OPEN_TAB, "style")
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                )
-            },
-            onOpenApp = {
-                OverlayRepository.closeQuickMenu()
-                startActivity(
-                    Intent(this, MainActivity::class.java)
-                        .putExtra(MainActivity.EXTRA_OPEN_TAB, "home")
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                )
-            },
-            onStopOverlay = {
-                OverlayRepository.setServiceRunning(false)
-                stopSelf()
+                runCatching {
+                    startActivity(
+                        Intent(this, MainActivity::class.java)
+                            .putExtra(MainActivity.EXTRA_OPEN_TAB, "settings")
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    )
+                }.onFailure { err ->
+                    DiagnosticLogRepository.log(
+                        "Overlay",
+                        "Failed to open CapsOn from floating menu: ${err.message}",
+                        isError = true
+                    )
+                }
             },
             onCloseMenu = {
                 OverlayRepository.closeQuickMenu()

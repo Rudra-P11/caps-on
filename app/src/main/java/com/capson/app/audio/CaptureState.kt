@@ -69,6 +69,7 @@ data class CaptureState(
     val vadSpeechProb: Float = 0f,
     val isReceivingNonSilentAudio: Boolean = false,
     val isBlockedOrDrmSuspected: Boolean = false,
+    val castBlockedBySystem: Boolean = false,
     val totalSamples16k: Long = 0L,
     val bufferedSeconds: Float = 0f,
     val statusMessage: String = "Idle • Ready to capture internal audio",
@@ -162,13 +163,14 @@ object CaptureRepository {
         _state.update {
             it.copy(
                 status = CaptureStatus.REQUESTING_CONSENT,
-                statusMessage = "Waiting for Android capture consent...",
+                castBlockedBySystem = false,
+                statusMessage = "Waiting for Android screen cast consent...",
                 lastError = null
             )
         }
     }
 
-    fun setIdle(error: String? = null) {
+    fun setIdle(error: String? = null, castBlockedBySystem: Boolean = false) {
         ringBuffer16k.clear()
         _state.update {
             it.copy(
@@ -178,6 +180,7 @@ object CaptureRepository {
                 vadSpeechProb = 0f,
                 isReceivingNonSilentAudio = false,
                 isBlockedOrDrmSuspected = false,
+                castBlockedBySystem = castBlockedBySystem,
                 bufferedSeconds = 0f,
                 statusMessage = error ?: "Stopped • No audio capture running",
                 lastError = error,
@@ -193,6 +196,7 @@ object CaptureRepository {
                 status = CaptureStatus.PAUSED,
                 activeSourceMode = sourceMode,
                 hasActiveMediaProjection = hasMediaProjection,
+                castBlockedBySystem = false,
                 rmsLevel = 0f,
                 vadSpeechProb = 0f,
                 statusMessage = if (hasMediaProjection) {
@@ -243,6 +247,7 @@ object CaptureRepository {
                 vadSpeechProb = vadSpeechProb,
                 isReceivingNonSilentAudio = nonSilent,
                 isBlockedOrDrmSuspected = blockedSuspected,
+                castBlockedBySystem = false,
                 totalSamples16k = totalSamples16k,
                 bufferedSeconds = bufferedSeconds,
                 statusMessage = msg,
