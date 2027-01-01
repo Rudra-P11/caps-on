@@ -42,7 +42,7 @@ jobs:
           fi
 
           yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" >/dev/null
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" >/dev/null
 
           NDK_DIR=$(ls -d "$SDK_ROOT"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)
           if [ -z "$NDK_DIR" ]; then
@@ -119,6 +119,10 @@ jobs:
           cd rust/tinyasr_jni
           cargo ndk --target arm64-v8a --platform 30 --output-dir ../../app/src/main/jniLibs build --release
           ls -lh ../../app/src/main/jniLibs/arm64-v8a/libtinyasr_jni.so
+          OBJDUMP=$(find "$ANDROID_HOME/ndk" -name llvm-objdump | sort -V | tail -n 1)
+          if [ -n "$OBJDUMP" ]; then
+            "$OBJDUMP" -p ../../app/src/main/jniLibs/arm64-v8a/libtinyasr_jni.so | grep LOAD
+          fi
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -149,14 +153,18 @@ jobs:
           printf '%s' "$KEYSTORE_B64" | base64 -d > "$KEYSTORE_FILE"
           export ANDROID_KEYSTORE_PATH="$KEYSTORE_FILE"
 
-          gradle assembleRelease --no-daemon
+          gradle assembleRelease bundleRelease --no-daemon
 
           APK_IN="app/build/outputs/apk/release/app-release.apk"
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK_IN"
+          AAB_IN="app/build/outputs/bundle/release/app-release.aab"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK_IN"
 
           VERSION_NAME=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
           mkdir -p dist
           cp "$APK_IN" "dist/CapsOn-v${VERSION_NAME}-arm64-v8a.apk"
+          if [ -f "$AAB_IN" ]; then
+            cp "$AAB_IN" "dist/CapsOn-v${VERSION_NAME}.aab"
+          fi
           ls -lh dist/
 
       - name: Clean up temporary keystore
@@ -169,4 +177,12 @@ jobs:
         with:
           name: CapsOn-arm64-v8a-apk
           path: dist/*.apk
+          retention-days: 90
+
+      - name: Upload Play Store AAB bundle
+        if: success() && hashFiles('dist/*.aab') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: CapsOn-playstore-aab
+          path: dist/*.aab
           retention-days: 90

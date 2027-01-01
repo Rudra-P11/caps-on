@@ -6,14 +6,14 @@ plugins {
 
 android {
     namespace = "com.capson.app"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.capson.app"
         minSdk = 30
-        targetSdk = 35
-        versionCode = 14
-        versionName = "1.2.2"
+        targetSdk = 36
+        versionCode = 15
+        versionName = "1.3.0"
 
         ndk {
             abiFilters += "arm64-v8a"

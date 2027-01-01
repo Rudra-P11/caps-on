@@ -11,11 +11,8 @@
     <!-- Floating control button & live caption overlay over other apps -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
-    <!-- Persistent capture notification (Android 13+) -->
+    <!-- Persistent capture & media processing notification (Android 13+) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-
-    <!-- Allows 1-tap system dialog for unrestricted background running on Samsung / OEM devices -->
-    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <!-- Foreground overlay & capture service permissions -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -69,6 +66,17 @@
             android:name=".media.MediaTranscriptionService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <service
+            android:name=".overlay.CapsOnTileService"
+            android:exported="true"
+            android:icon="@android:drawable/ic_btn_speak_now"
+            android:label="@string/qs_tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
     </application>
 
 </manifest>

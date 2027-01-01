@@ -1,7 +1,7 @@
 package com.capson.app.models
 
 import android.Manifest
-import android.annotation.SuppressLint
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -72,23 +72,20 @@ object DeviceCompatibility {
             Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
             Uri.parse("package:${context.packageName}")
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
+        runCatching { context.startActivity(intent) }
+            .onFailure { openAppDetailsSettings(context) }
     }
 
-    @SuppressLint("BatteryLife")
     fun requestIgnoreBatteryOptimizations(context: Context) {
-        val intent = Intent(
-            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-            Uri.parse("package:${context.packageName}")
-        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        runCatching { context.startActivity(intent) }
-            .onFailure { openBatteryOptimizationSettings(context) }
+        // Uses Play-safe App Info / Battery settings path instead of restricted background exempt intent.
+        openAppDetailsSettings(context)
     }
 
     fun openBatteryOptimizationSettings(context: Context) {
         val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
+        runCatching { context.startActivity(intent) }
+            .onFailure { openAppDetailsSettings(context) }
     }
 
     fun openAppDetailsSettings(context: Context) {
@@ -96,7 +93,42 @@ object DeviceCompatibility {
             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
             Uri.parse("package:${context.packageName}")
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
+        runCatching { context.startActivity(intent) }
+    }
+
+    /**
+     * Opens OEM-specific background pop-up / overlay settings on Xiaomi/HyperOS or Vivo devices
+     * when system ROM policies block background MediaProjection prompts from the floating bubble.
+     */
+    fun openOemPopupSettings(context: Context) {
+        val oemIntent = Intent().apply {
+            when {
+                Build.MANUFACTURER.equals("xiaomi", ignoreCase = true) ||
+                    Build.MANUFACTURER.equals("redmi", ignoreCase = true) ||
+                    Build.MANUFACTURER.equals("poco", ignoreCase = true) -> {
+                    component = ComponentName(
+                        "com.miui.securitycenter",
+                        "com.miui.permcenter.permissions.PermissionsEditorActivity"
+                    )
+                    putExtra("extra_pkgname", context.packageName)
+                }
+                Build.MANUFACTURER.equals("vivo", ignoreCase = true) ||
+                    Build.MANUFACTURER.equals("iqoo", ignoreCase = true) -> {
+                    component = ComponentName(
+                        "com.vivo.permissionmanager",
+                        "com.vivo.permissionmanager.activity.SoftPermissionDetailActivity"
+                    )
+                    putExtra("packagename", context.packageName)
+                }
+                else -> {
+                    action = Settings.ACTION_APPLICATION_DETAILS_SETTINGS
+                    data = Uri.parse("package:${context.packageName}")
+                }
+            }
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(oemIntent) }
+            .onFailure { openAppDetailsSettings(context) }
     }
 }
 

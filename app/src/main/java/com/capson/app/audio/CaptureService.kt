@@ -31,6 +31,7 @@ import com.capson.app.MainActivity
 import com.capson.app.diagnostics.DiagnosticLogRepository
 import com.capson.app.models.CoreModelAssets
 import com.capson.app.nativebridge.TinyAsrNative
+import com.capson.app.overlay.CapsOnTileService
 import kotlin.concurrent.thread
 import kotlin.math.sqrt
 
@@ -262,6 +263,7 @@ class CaptureService : Service() {
         releaseProjection()
         unregisterPlaybackMonitor()
         CaptureRepository.setIdle(errorMessage)
+        CapsOnTileService.requestRefresh(this)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -592,6 +594,7 @@ class CaptureService : Service() {
         }
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.notify(NOTIFICATION_ID, buildNotification(status, text))
+        CapsOnTileService.requestRefresh(this)
     }
 
     private fun buildNotification(status: CaptureStatus, message: String): Notification {
