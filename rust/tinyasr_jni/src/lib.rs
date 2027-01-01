@@ -793,7 +793,7 @@ pub extern "system" fn Java_com_capson_app_nativebridge_TinyAsrNative_nativeFile
         push_words_json(&mut out, &decoded);
         out.push_str(&format!(
             ",\"positionSec\":{:.3},\"durationSec\":{:.3},\"elapsedMs\":{}}}",
-            trans.position(),
+            tinyasr::Transcription::position(trans),
             trans.duration(),
             elapsed_ms
         ));
@@ -829,7 +829,7 @@ pub extern "system" fn Java_com_capson_app_nativebridge_TinyAsrNative_nativeFile
         push_words_json(&mut out, &decoded);
         out.push_str(&format!(
             ",\"positionSec\":{:.3},\"durationSec\":{:.3},\"elapsedMs\":{}}}",
-            trans.position(),
+            tinyasr::Transcription::position(trans),
             trans.duration(),
             elapsed_ms
         ));
