@@ -19,7 +19,8 @@ data class AsrRecognitionSettings(
     val showProvisionalCaptions: Boolean = true,
     val useParagraphFormatting: Boolean = true,
     val silenceClearSeconds: Int = 5, // 0 = never auto-clear
-    val smoothWordPacing: Boolean = true // reveals multi-word ASR bursts progressively instead of flashing 3-4 words at once
+    val smoothWordPacing: Boolean = true, // reveals multi-word ASR bursts progressively instead of flashing 3-4 words at once
+    val voiceSensitivity: VoiceSensitivity = VoiceSensitivity.SENSITIVE
 ) {
     val profile: AsrLatencyProfile
         get() = when {
@@ -91,7 +92,7 @@ object CaptionWordFormatter {
 object AsrPreferencesRepository {
     private const val PREFS_NAME = "capson_asr_prefs"
     private const val KEY_SCHEMA_VERSION = "asr_schema_version"
-    private const val CURRENT_SCHEMA_VERSION = 4
+    private const val CURRENT_SCHEMA_VERSION = 5
     private const val KEY_THREADS = "asr_threads"
     private const val KEY_LOW_CPU = "asr_low_cpu"
     private const val KEY_BEAM = "asr_beam"
@@ -99,6 +100,7 @@ object AsrPreferencesRepository {
     private const val KEY_TINYPAR = "asr_use_tinypar"
     private const val KEY_SILENCE_CLEAR_SEC = "asr_silence_clear_sec"
     private const val KEY_SMOOTH_WORD_PACING = "asr_smooth_word_pacing"
+    private const val KEY_VOICE_SENSITIVITY = "asr_voice_sensitivity"
 
     @Volatile
     private var initialized = false
@@ -120,8 +122,12 @@ object AsrPreferencesRepository {
                     .putInt(KEY_BEAM, 1)
                     .putInt(KEY_SILENCE_CLEAR_SEC, 5)
                     .putBoolean(KEY_SMOOTH_WORD_PACING, true)
+                    .putString(KEY_VOICE_SENSITIVITY, VoiceSensitivity.SENSITIVE.name)
                     .apply()
             }
+            val sensName = prefs.getString(KEY_VOICE_SENSITIVITY, VoiceSensitivity.SENSITIVE.name)
+            val loadedSens = runCatching { VoiceSensitivity.valueOf(sensName ?: "") }
+                .getOrDefault(VoiceSensitivity.SENSITIVE)
             _settings.value = AsrRecognitionSettings(
                 cpuThreads = prefs.getInt(KEY_THREADS, 4).coerceIn(1, 4),
                 lowCpuMode = prefs.getBoolean(KEY_LOW_CPU, false),
@@ -129,7 +135,8 @@ object AsrPreferencesRepository {
                 showProvisionalCaptions = prefs.getBoolean(KEY_PROVISIONAL, true),
                 useParagraphFormatting = prefs.getBoolean(KEY_TINYPAR, true),
                 silenceClearSeconds = prefs.getInt(KEY_SILENCE_CLEAR_SEC, 5).coerceIn(0, 30),
-                smoothWordPacing = prefs.getBoolean(KEY_SMOOTH_WORD_PACING, true)
+                smoothWordPacing = prefs.getBoolean(KEY_SMOOTH_WORD_PACING, true),
+                voiceSensitivity = loadedSens
             )
             initialized = true
         }
@@ -147,6 +154,7 @@ object AsrPreferencesRepository {
             .putBoolean(KEY_TINYPAR, next.useParagraphFormatting)
             .putInt(KEY_SILENCE_CLEAR_SEC, next.silenceClearSeconds.coerceIn(0, 30))
             .putBoolean(KEY_SMOOTH_WORD_PACING, next.smoothWordPacing)
+            .putString(KEY_VOICE_SENSITIVITY, next.voiceSensitivity.name)
             .apply()
         _settings.value = next
     }

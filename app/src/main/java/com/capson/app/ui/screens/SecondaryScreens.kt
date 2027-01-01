@@ -63,6 +63,7 @@ import com.capson.app.BuildConfig
 import com.capson.app.audio.AsrLatencyProfile
 import com.capson.app.audio.AsrPreferencesRepository
 import com.capson.app.audio.CaptureRepository
+import com.capson.app.audio.VoiceSensitivity
 import com.capson.app.diagnostics.DiagnosticLogRepository
 import com.capson.app.history.TranscriptRepository
 import com.capson.app.models.ActiveDownloadState
@@ -674,6 +675,27 @@ fun SettingsScreen(
                                 it.copy(smoothWordPacing = checked)
                             }
                         }
+                    )
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text("Voice Sensitivity & Quiet Audio Boost", style = MaterialTheme.typography.labelMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        VoiceSensitivity.entries.forEach { level ->
+                            FilterChip(
+                                selected = asrSettings.voiceSensitivity == level,
+                                onClick = {
+                                    AsrPreferencesRepository.update(context) {
+                                        it.copy(voiceSensitivity = level)
+                                    }
+                                },
+                                label = { Text(level.label) }
+                            )
+                        }
+                    }
+                    Text(
+                        text = asrSettings.voiceSensitivity.subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     SettingToggleRow(
                         title = "Smart Punctuation & Paragraphs",

@@ -156,7 +156,7 @@ class LanguageSessionCoordinator(
     fun onSpeechAudioChunk(vadSpeechProb: Float, sampleCount16k: Int) {
         if (destroyed || !ModelDownloadManager.state.value.autoLanguageDetect) return
 
-        if (vadSpeechProb >= 0.40f) {
+        if (vadSpeechProb >= 0.18f) {
             speechSamplesAccumulated += sampleCount16k.toLong()
         }
 

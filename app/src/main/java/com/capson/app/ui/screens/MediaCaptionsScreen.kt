@@ -62,6 +62,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.capson.app.audio.AsrPreferencesRepository
+import com.capson.app.audio.VoiceSensitivity
 import com.capson.app.history.SrtFormatter
 import com.capson.app.history.TranscriptRepository
 import com.capson.app.media.ActiveMediaJobState
@@ -93,11 +95,13 @@ fun MediaCaptionsScreen(
         MediaCaptionRepository.ensureLoaded(context)
         ModelDownloadManager.ensureInitialized(context)
         TranscriptRepository.ensureLoaded(context)
+        AsrPreferencesRepository.ensureLoaded(context)
     }
 
     val projects by MediaCaptionRepository.projects.collectAsStateWithLifecycle()
     val activeJob by MediaCaptionRepository.activeJob.collectAsStateWithLifecycle()
     val modelState by ModelDownloadManager.state.collectAsStateWithLifecycle()
+    val asrSettings by AsrPreferencesRepository.settings.collectAsStateWithLifecycle()
 
     var pendingInspection by remember { mutableStateOf<MediaInspectionResult?>(null) }
     var inspectingUri by remember { mutableStateOf(false) }
@@ -395,6 +399,22 @@ fun MediaCaptionsScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Text("Low-Voice Sensitivity", style = MaterialTheme.typography.labelMedium)
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        VoiceSensitivity.entries.forEach { level ->
+                                            FilterChip(
+                                                selected = asrSettings.voiceSensitivity == level,
+                                                onClick = {
+                                                    AsrPreferencesRepository.update(context) {
+                                                        it.copy(voiceSensitivity = level)
+                                                    }
+                                                },
+                                                label = { Text(level.label) }
+                                            )
+                                        }
+                                    }
 
                                     Spacer(modifier = Modifier.height(12.dp))
                                     Button(

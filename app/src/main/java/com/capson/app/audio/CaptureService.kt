@@ -290,7 +290,9 @@ class CaptureService : Service() {
             }
 
             val (audioRecord, sampleRateHz, channels) = audioSetup
+            AsrPreferencesRepository.ensureLoaded(applicationContext)
             val resampler = AudioResampler16k(sampleRateHz, channels)
+            val gainProcessor = SoftVoiceGainProcessor()
             val readShortBuffer = ShortArray(
                 ((sampleRateHz / 50) * channels).coerceAtLeast(1024)
             )
@@ -330,18 +332,24 @@ class CaptureService : Service() {
                     val dtMs = (nowMs - lastFrameTimeMs).coerceIn(0L, 500L)
                     lastFrameTimeMs = nowMs
 
-                    val samples16k = resampler.processPcm16(readShortBuffer, readCount)
-                    if (samples16k.isEmpty()) continue
+                    val rawSamples16k = resampler.processPcm16(readShortBuffer, readCount)
+                    if (rawSamples16k.isEmpty()) continue
+
+                    var rawPeak = 0f
+                    for (s in rawSamples16k) {
+                        val absS = if (s < 0f) -s else s
+                        if (absS > rawPeak) rawPeak = absS
+                    }
+
+                    val sensitivity = AsrPreferencesRepository.settings.value.voiceSensitivity
+                    val samples16k = gainProcessor.processChunked(rawSamples16k, sensitivity)
 
                     CaptureRepository.ringBuffer16k.append(samples16k)
                     asrEngine?.enqueueLiveAudio(samples16k)
                     totalSamples16k += samples16k.size.toLong()
 
                     var sumSq = 0.0
-                    var peak = 0f
                     for (s in samples16k) {
-                        val absS = if (s < 0f) -s else s
-                        if (absS > peak) peak = absS
                         sumSq += (s * s).toDouble()
 
                         vadAccum[vadAccumPos++] = s
@@ -358,7 +366,7 @@ class CaptureService : Service() {
 
                     val chunkRms = sqrt((sumSq / samples16k.size).toFloat()).coerceIn(0f, 1f)
                     smoothedRms = (smoothedRms * 0.65f) + (chunkRms * 0.35f)
-                    val nonSilent = peak >= 1e-4f
+                    val nonSilent = rawPeak >= 1e-4f
                     languageCoordinator?.onSpeechAudioChunk(lastVadProb, samples16k.size)
 
                     val isDeviceMediaActive =

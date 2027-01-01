@@ -9,6 +9,8 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.capson.app.audio.AsrPreferencesRepository
+import com.capson.app.audio.SoftVoiceGainProcessor
 import com.capson.app.models.CoreModelAssets
 import com.capson.app.models.MilestoneRegistry
 import com.capson.app.nativebridge.LidDetectResult
@@ -213,6 +215,9 @@ object MediaAudioDecoder {
         }
 
         try {
+            AsrPreferencesRepository.ensureLoaded(context.applicationContext)
+            val gainProcessor = SoftVoiceGainProcessor()
+            val sensitivity = AsrPreferencesRepository.settings.value.voiceSensitivity
             val collectedSpeech = ArrayList<Float>(LID_TARGET_SPEECH_SAMPLES)
             val vadAccum = FloatArray(TinyAsrNative.VAD_CHUNK_SAMPLES)
             var vadPos = 0
@@ -233,6 +238,7 @@ object MediaAudioDecoder {
 
             for ((startMs, endMs) in probeWindowsMs) {
                 if (isCancelled() || collectedSpeech.size >= LID_TARGET_SPEECH_SAMPLES) break
+                gainProcessor.reset()
                 decodeRange(
                     context = context,
                     uri = uri,
@@ -240,8 +246,9 @@ object MediaAudioDecoder {
                     startTimeMs = startMs,
                     endTimeMs = endMs,
                     isCancelled = isCancelled
-                ) { chunk16k, _ ->
+                ) { rawChunk16k, _ ->
                     if (collectedSpeech.size >= LID_TARGET_SPEECH_SAMPLES) return@decodeRange false
+                    val chunk16k = gainProcessor.processChunked(rawChunk16k, sensitivity)
                     if (vadHandle == 0L) {
                         for (s in chunk16k) {
                             collectedSpeech.add(s)
@@ -254,7 +261,7 @@ object MediaAudioDecoder {
                             vadAccum[vadPos++] = s
                             if (vadPos == TinyAsrNative.VAD_CHUNK_SAMPLES) {
                                 val prob = TinyAsrNative.processVadChunk(vadHandle, vadAccum)
-                                if (prob >= 0.45f) {
+                                if (prob >= 0.20f) {
                                     activeSpeechInWindow = true
                                 }
                                 if (activeSpeechInWindow) {
@@ -280,6 +287,7 @@ object MediaAudioDecoder {
 
             if (collectedSpeech.size < 8_000) {
                 // Fallback: collect from opening 30 seconds directly even if quiet/musical.
+                gainProcessor.reset()
                 decodeRange(
                     context = context,
                     uri = uri,
@@ -287,7 +295,8 @@ object MediaAudioDecoder {
                     startTimeMs = 0L,
                     endTimeMs = if (durationMs > 0L) min(30_000L, durationMs) else 30_000L,
                     isCancelled = isCancelled
-                ) { chunk16k, _ ->
+                ) { rawChunk16k, _ ->
+                    val chunk16k = gainProcessor.processChunked(rawChunk16k, sensitivity)
                     for (s in chunk16k) {
                         collectedSpeech.add(s)
                         if (collectedSpeech.size >= LID_TARGET_SPEECH_SAMPLES) break
@@ -323,6 +332,9 @@ object MediaAudioDecoder {
         isCancelled: () -> Boolean,
         onChunk16k: (samples16k: FloatArray, decodedPositionMs: Long) -> Boolean
     ) {
+        AsrPreferencesRepository.ensureLoaded(context.applicationContext)
+        val gainProcessor = SoftVoiceGainProcessor()
+        val sensitivity = AsrPreferencesRepository.settings.value.voiceSensitivity
         decodeRange(
             context = context,
             uri = uri,
@@ -330,7 +342,10 @@ object MediaAudioDecoder {
             startTimeMs = 0L,
             endTimeMs = Long.MAX_VALUE,
             isCancelled = isCancelled,
-            onChunk16k = onChunk16k
+            onChunk16k = { rawChunk16k, posMs ->
+                val boosted = gainProcessor.processChunked(rawChunk16k, sensitivity)
+                onChunk16k(boosted, posMs)
+            }
         )
     }
 
