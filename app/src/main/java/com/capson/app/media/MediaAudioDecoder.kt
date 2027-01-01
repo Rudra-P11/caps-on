@@ -301,11 +301,10 @@ object MediaAudioDecoder {
             }
 
             val pcmArray = FloatArray(collectedSpeech.size) { collectedSpeech[it] }
-            val candidatesCsv = MilestoneRegistry.supportedLanguageCodes.joinToString(",")
             return TinyAsrNative.detectLanguage(
                 handle = lidHandle,
                 audio16k = pcmArray,
-                candidatesCsv = candidatesCsv
+                candidatesCsv = MilestoneRegistry.allCandidateCodesCsv
             )
         } finally {
             TinyAsrNative.destroyLidModel(lidHandle)
