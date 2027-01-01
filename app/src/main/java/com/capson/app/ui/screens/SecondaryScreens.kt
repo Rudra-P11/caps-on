@@ -617,12 +617,12 @@ fun SettingsScreen(
                                             AsrLatencyProfile.INSTANT_LIVE -> cur.copy(
                                                 cpuThreads = 4,
                                                 beamWidth = 1,
-                                                lowCpuMode = true
+                                                lowCpuMode = false
                                             )
                                             AsrLatencyProfile.BALANCED -> cur.copy(
                                                 cpuThreads = 4,
                                                 beamWidth = 1,
-                                                lowCpuMode = false
+                                                lowCpuMode = true
                                             )
                                             AsrLatencyProfile.HIGH_ACCURACY -> cur.copy(
                                                 cpuThreads = 4,
@@ -650,6 +650,16 @@ fun SettingsScreen(
                         onCheckedChange = { checked ->
                             AsrPreferencesRepository.update(context) {
                                 it.copy(showProvisionalCaptions = checked)
+                            }
+                        }
+                    )
+                    SettingToggleRow(
+                        title = "Smooth Word Reveal",
+                        subtitle = "Paces multi-word engine bursts word-by-word so subtitles stay readable without sudden jumps",
+                        checked = asrSettings.smoothWordPacing,
+                        onCheckedChange = { checked ->
+                            AsrPreferencesRepository.update(context) {
+                                it.copy(smoothWordPacing = checked)
                             }
                         }
                     )

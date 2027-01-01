@@ -1,5 +1,6 @@
 package com.capson.app.overlay
 
+import android.animation.ObjectAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
@@ -18,9 +19,12 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.capson.app.audio.CaptionWordFormatter
 import com.capson.app.audio.CaptureState
 import com.capson.app.audio.CaptureStatus
 import com.capson.app.audio.LanguagePhase
@@ -80,6 +84,45 @@ class OutlinedSubtitleTextView(context: Context) : TextView(context) {
         }
         super.onDraw(canvas)
     }
+}
+
+private class TickerScrollView(context: Context) : HorizontalScrollView(context) {
+    var maxViewportWidthPx: Int = Int.MAX_VALUE
+    var fillViewportWidthPx: Int = 0
+
+    init {
+        isHorizontalScrollBarEnabled = false
+        isVerticalScrollBarEnabled = false
+        overScrollMode = View.OVER_SCROLL_NEVER
+        isFillViewport = false
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val child = if (childCount > 0) getChildAt(0) else null
+        if (child == null) {
+            setMeasuredDimension(0, 0)
+            return
+        }
+        val cap = maxViewportWidthPx.coerceAtLeast(1)
+        child.measure(
+            MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
+            heightMeasureSpec
+        )
+        val desiredW = if (fillViewportWidthPx > 0) {
+            fillViewportWidthPx.coerceAtMost(cap)
+        } else {
+            child.measuredWidth.coerceAtMost(cap)
+        }
+        setMeasuredDimension(
+            resolveSize(desiredW, widthMeasureSpec),
+            resolveSize(child.measuredHeight, heightMeasureSpec)
+        )
+    }
+
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean = false
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(ev: MotionEvent): Boolean = false
 }
 
 @SuppressLint("ViewConstructor")
@@ -366,6 +409,8 @@ class SubtitleOverlayView(
 ) : LinearLayout(context) {
 
     private val editHeaderRow: LinearLayout
+    private val cardViewportFrame: FrameLayout
+    private val tickerScrollView: TickerScrollView
     private val subtitleCard: OutlinedSubtitleTextView
     private val cardBackground = GradientDrawable()
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
@@ -375,6 +420,13 @@ class SubtitleOverlayView(
     private var lastRawY = 0f
     private var dragging = false
     private var allowDrag = false
+
+    private var currentFlowMode: SubtitleFlowMode = SubtitleFlowMode.TELEPROMPTER
+    private var lastVisibleLines: List<String> = emptyList()
+    private var lastPageIndex: Int = -1
+    private var wasLiveCaptionActive = false
+    private var prevTickerText: String = ""
+    private var tickerScrollAnimator: ObjectAnimator? = null
 
     init {
         orientation = VERTICAL
@@ -425,8 +477,21 @@ class SubtitleOverlayView(
             }
         )
 
+        cardViewportFrame = FrameLayout(context).apply {
+            clipChildren = true
+            clipToPadding = true
+            background = cardBackground
+        }
+        tickerScrollView = TickerScrollView(context)
         subtitleCard = OutlinedSubtitleTextView(context)
-        addView(subtitleCard, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        cardViewportFrame.addView(
+            subtitleCard,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+        addView(cardViewportFrame, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
     }
 
     fun bind(state: OverlayState, captureState: CaptureState, maxAllowedWidthPx: Int) {
@@ -434,8 +499,16 @@ class SubtitleOverlayView(
         allowDrag = state.isRepositionMode
         editHeaderRow.visibility = if (state.isRepositionMode) View.VISIBLE else View.GONE
 
+        val resolvedFlowMode = when {
+            style.flowMode == SubtitleFlowMode.SMOOTH_TICKER -> SubtitleFlowMode.SMOOTH_TICKER
+            !style.autoLineWrap || style.maxLines <= 1 -> SubtitleFlowMode.SMOOTH_TICKER
+            else -> style.flowMode
+        }
+        currentFlowMode = resolvedFlowMode
+
         val contentWidthPx = applyCaptionStyle(
             style = style,
+            flowMode = resolvedFlowMode,
             blockedSuspected = captureState.isBlockedOrDrmSuspected,
             repositionMode = state.isRepositionMode,
             maxAllowedWidthPx = maxAllowedWidthPx
@@ -443,6 +516,7 @@ class SubtitleOverlayView(
 
         val cap = captureState.captionState
         val lang = captureState.languageState
+        val isLiveCaption = captureState.status == CaptureStatus.CAPTURING && cap.hasAnyCaptionText
         val styledText: CharSequence = when {
             captureState.status == CaptureStatus.BLOCKED_OR_SILENT ->
                 "Audio capture blocked by active app or DRM (silence received)"
@@ -450,7 +524,7 @@ class SubtitleOverlayView(
                 "Captions paused • Tap Resume in floating menu"
             captureState.status == CaptureStatus.REQUESTING_CONSENT ->
                 "Waiting for Android screen/audio capture consent..."
-            captureState.status == CaptureStatus.CAPTURING && cap.hasAnyCaptionText ->
+            isLiveCaption ->
                 buildStyledCaptionSpan(
                     committed = cap.committedTailText,
                     open = cap.partialOpenText,
@@ -471,109 +545,250 @@ class SubtitleOverlayView(
             else -> ""
         }
 
-        val useSingleLineFlow = !style.autoLineWrap || style.maxLines <= 1
-        val displayText = if (styledText.isNotEmpty()) {
-            if (useSingleLineFlow) {
-                fitSingleLineWords(
-                    text = styledText,
-                    contentWidthPx = contentWidthPx
-                )
-            } else {
-                fitToMaxLines(
-                    text = styledText,
-                    maxLines = style.maxLines.coerceIn(2, 6),
-                    contentWidthPx = contentWidthPx,
-                    style = style
-                )
+        if (styledText.isEmpty()) {
+            lastVisibleLines = emptyList()
+            lastPageIndex = -1
+            wasLiveCaptionActive = false
+            prevTickerText = ""
+            if (subtitleCard.text.isNotEmpty()) {
+                subtitleCard.text = ""
             }
-        } else {
-            styledText
+            return
         }
 
-        if (!TextUtils.equals(subtitleCard.text, displayText)) {
-            subtitleCard.text = displayText
+        when (resolvedFlowMode) {
+            SubtitleFlowMode.SMOOTH_TICKER -> {
+                val singleLineText = normalizeSingleLineSpan(styledText)
+                val bounded = if (singleLineText.length > 240) {
+                    val trimmed = CaptionWordFormatter.tailWindow(singleLineText.toString(), maxChars = 220)
+                    val offset = (singleLineText.length - trimmed.length).coerceAtLeast(0)
+                    singleLineText.subSequence(offset, singleLineText.length)
+                } else {
+                    singleLineText
+                }
+                val newTextStr = bounded.toString()
+                if (!TextUtils.equals(subtitleCard.text, bounded)) {
+                    val trimmedPrefixPx = computeTrimmedPrefixWidthPx(prevTickerText, newTextStr)
+                    prevTickerText = newTextStr
+                    subtitleCard.text = bounded
+                    scheduleTickerAutoScroll(trimmedPrefixPx)
+                }
+                lastVisibleLines = emptyList()
+                lastPageIndex = -1
+                wasLiveCaptionActive = isLiveCaption
+            }
+            SubtitleFlowMode.TELEPROMPTER,
+            SubtitleFlowMode.PAGE_FLIP -> {
+                prevTickerText = ""
+                val safeLineWidthPx = (contentWidthPx * 0.92f).roundToInt().coerceAtLeast(context.dp(72))
+                val targetLines = if (!style.autoLineWrap) 1 else style.maxLines.coerceIn(1, 6)
+                val layoutAlign = when (style.textAlignment) {
+                    CaptionTextAlign.LEFT -> Layout.Alignment.ALIGN_NORMAL
+                    CaptionTextAlign.CENTER -> Layout.Alignment.ALIGN_CENTER
+                    CaptionTextAlign.RIGHT -> Layout.Alignment.ALIGN_OPPOSITE
+                }
+
+                val staticLayout = StaticLayout.Builder
+                    .obtain(styledText, 0, styledText.length, subtitleCard.paint, safeLineWidthPx)
+                    .setAlignment(layoutAlign)
+                    .setLineSpacing(0f, style.lineSpacingMultiplier)
+                    .setIncludePad(false)
+                    .build()
+
+                val wrappedSlices = ArrayList<CharSequence>(staticLayout.lineCount)
+                val wrappedStrings = ArrayList<String>(staticLayout.lineCount)
+                for (i in 0 until staticLayout.lineCount) {
+                    var start = staticLayout.getLineStart(i)
+                    var end = staticLayout.getLineEnd(i)
+                    while (start < end && (styledText[start] == ' ' || styledText[start] == '\n')) {
+                        start++
+                    }
+                    while (end > start && (styledText[end - 1] == ' ' || styledText[end - 1] == '\n')) {
+                        end--
+                    }
+                    if (end > start) {
+                        val slice = styledText.subSequence(start, end)
+                        wrappedSlices.add(slice)
+                        wrappedStrings.add(slice.toString())
+                    }
+                }
+
+                if (wrappedSlices.isEmpty()) {
+                    if (!TextUtils.equals(subtitleCard.text, styledText)) {
+                        subtitleCard.text = styledText
+                    }
+                    return
+                }
+
+                val indexedLines = wrappedSlices.indices.toList()
+                val window = SubtitleLinePlanner.selectVisibleWindow(
+                    allLines = indexedLines,
+                    maxLines = targetLines,
+                    flowMode = resolvedFlowMode
+                )
+
+                val displaySpan = SpannableStringBuilder()
+                val visibleStrings = ArrayList<String>(window.visibleLines.size)
+                for ((pos, lineIdx) in window.visibleLines.withIndex()) {
+                    if (pos > 0) displaySpan.append('\n')
+                    displaySpan.append(wrappedSlices[lineIdx])
+                    visibleStrings.add(wrappedStrings[lineIdx])
+                }
+
+                val rolledUpOneLine = isLiveCaption &&
+                    wasLiveCaptionActive &&
+                    resolvedFlowMode == SubtitleFlowMode.TELEPROMPTER &&
+                    targetLines >= 2 &&
+                    lastVisibleLines.size >= 2 &&
+                    visibleStrings.isNotEmpty() &&
+                    visibleStrings.first() != lastVisibleLines.first() &&
+                    visibleStrings.first() == lastVisibleLines.getOrNull(1)
+
+                val flippedPage = isLiveCaption &&
+                    wasLiveCaptionActive &&
+                    resolvedFlowMode == SubtitleFlowMode.PAGE_FLIP &&
+                    lastPageIndex >= 0 &&
+                    window.pageIndex > lastPageIndex
+
+                val textChanged = !TextUtils.equals(subtitleCard.text, displaySpan)
+                if (textChanged) {
+                    subtitleCard.text = displaySpan
+                    if (rolledUpOneLine) {
+                        animateLineRollUp()
+                    } else if (flippedPage) {
+                        animatePageFade()
+                    }
+                }
+
+                lastVisibleLines = visibleStrings
+                lastPageIndex = window.pageIndex
+                wasLiveCaptionActive = isLiveCaption
+            }
         }
     }
 
-    private fun fitSingleLineWords(
-        text: CharSequence,
-        contentWidthPx: Int
-    ): CharSequence {
-        if (text.isEmpty() || contentWidthPx <= 0) return text
-        // Normalize line breaks to single spaces so 1-line flow scrolls horizontally without line breaks.
-        val normalized = if (text.indexOf('\n') >= 0) {
-            val sb = SpannableStringBuilder(text)
-            for (i in 0 until sb.length) {
-                if (sb[i] == '\n') sb.replace(i, i + 1, " ")
-            }
-            sb
-        } else {
-            text
-        }
-        val paint = subtitleCard.paint
-        if (paint.measureText(normalized, 0, normalized.length) <= contentWidthPx) {
-            return normalized
-        }
-        var start = 0
-        while (start < normalized.length) {
-            while (start < normalized.length && normalized[start] == ' ') {
-                start++
-            }
-            if (start >= normalized.length) break
-            if (paint.measureText(normalized, start, normalized.length) <= contentWidthPx) {
-                return normalized.subSequence(start, normalized.length)
-            }
-            val nextSpace = normalized.indexOf(' ', startIndex = start)
-            if (nextSpace == -1 || nextSpace >= normalized.length - 1) {
-                return normalized.subSequence(start, normalized.length)
-            }
-            start = nextSpace + 1
-        }
-        return normalized
+    private fun animateLineRollUp() {
+        val shiftPx = subtitleCard.lineHeight.takeIf { it > 0 }?.toFloat()
+            ?: context.dpFloat(20f)
+        subtitleCard.animate().cancel()
+        subtitleCard.alpha = 1f
+        subtitleCard.translationY = shiftPx
+        subtitleCard.animate()
+            .translationY(0f)
+            .setDuration(155L)
+            .setInterpolator(DecelerateInterpolator())
+            .start()
     }
 
-    private fun fitToMaxLines(
-        text: CharSequence,
-        maxLines: Int,
-        contentWidthPx: Int,
-        style: CaptionStyleConfig
-    ): CharSequence {
-        if (text.isEmpty() || maxLines <= 0 || contentWidthPx <= 0) return text
-        val layoutAlign = when (style.textAlignment) {
-            CaptionTextAlign.LEFT -> Layout.Alignment.ALIGN_NORMAL
-            CaptionTextAlign.CENTER -> Layout.Alignment.ALIGN_CENTER
-            CaptionTextAlign.RIGHT -> Layout.Alignment.ALIGN_OPPOSITE
+    private fun animatePageFade() {
+        subtitleCard.animate().cancel()
+        subtitleCard.translationY = 0f
+        subtitleCard.alpha = 0.45f
+        subtitleCard.animate()
+            .alpha(1f)
+            .setDuration(110L)
+            .setInterpolator(DecelerateInterpolator())
+            .start()
+    }
+
+    private fun computeTrimmedPrefixWidthPx(previous: String, current: String): Int {
+        if (previous.isEmpty() || current.length < 16 || previous.startsWith(current.take(16))) {
+            return 0
         }
-        var current: CharSequence = text
-        for (pass in 0 until 6) {
-            val layout = StaticLayout.Builder
-                .obtain(current, 0, current.length, subtitleCard.paint, contentWidthPx)
-                .setAlignment(layoutAlign)
-                .setLineSpacing(0f, style.lineSpacingMultiplier)
-                .setIncludePad(false)
-                .build()
-            if (layout.lineCount <= maxLines) {
-                return current
+        val anchor = current.take(24)
+        val idx = previous.indexOf(anchor)
+        if (idx <= 0 || idx > 140) return 0
+        return subtitleCard.paint.measureText(previous, 0, idx).roundToInt()
+    }
+
+    private fun scheduleTickerAutoScroll(trimmedPrefixPx: Int) {
+        tickerScrollView.post {
+            val childW = subtitleCard.width
+            val viewportW = tickerScrollView.width
+            val targetX = (childW - viewportW).coerceAtLeast(0)
+            if (targetX <= 0) {
+                tickerScrollAnimator?.cancel()
+                if (tickerScrollView.scrollX != 0) {
+                    tickerScrollView.scrollTo(0, 0)
+                }
+                return@post
             }
-            val firstVisibleLine = layout.lineCount - maxLines
-            var cutOffset = layout.getLineStart(firstVisibleLine)
-            while (cutOffset < current.length && (current[cutOffset] == ' ' || current[cutOffset] == '\n')) {
-                cutOffset++
+            val compensatedStartX = (tickerScrollView.scrollX - trimmedPrefixPx).coerceIn(0, targetX)
+            if (trimmedPrefixPx > 0 && compensatedStartX != tickerScrollView.scrollX) {
+                tickerScrollView.scrollTo(compensatedStartX, 0)
             }
-            if (cutOffset <= 0 || cutOffset >= current.length) {
-                return current
+            if (abs(targetX - compensatedStartX) <= 4) return@post
+            tickerScrollAnimator?.cancel()
+            tickerScrollAnimator = ObjectAnimator.ofInt(
+                tickerScrollView,
+                "scrollX",
+                compensatedStartX,
+                targetX
+            ).apply {
+                duration = 140L
+                interpolator = DecelerateInterpolator()
+                start()
             }
-            current = current.subSequence(cutOffset, current.length)
         }
-        return current
+    }
+
+    private fun normalizeSingleLineSpan(text: CharSequence): CharSequence {
+        if (text.indexOf('\n') < 0) return text
+        val sb = SpannableStringBuilder(text)
+        for (i in 0 until sb.length) {
+            if (sb[i] == '\n') sb.replace(i, i + 1, " ")
+        }
+        return sb
+    }
+
+    private fun attachCardToMode(flowMode: SubtitleFlowMode) {
+        val wantTicker = flowMode == SubtitleFlowMode.SMOOTH_TICKER
+        val currentlyInTicker = subtitleCard.parent === tickerScrollView
+        if (wantTicker && !currentlyInTicker) {
+            subtitleCard.animate().cancel()
+            subtitleCard.translationY = 0f
+            subtitleCard.alpha = 1f
+            (subtitleCard.parent as? FrameLayout)?.removeView(subtitleCard)
+            tickerScrollView.removeAllViews()
+            cardViewportFrame.removeAllViews()
+            tickerScrollView.addView(
+                subtitleCard,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+            cardViewportFrame.addView(
+                tickerScrollView,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+        } else if (!wantTicker && (currentlyInTicker || subtitleCard.parent !== cardViewportFrame)) {
+            tickerScrollAnimator?.cancel()
+            tickerScrollView.scrollTo(0, 0)
+            tickerScrollView.removeAllViews()
+            cardViewportFrame.removeAllViews()
+            cardViewportFrame.addView(
+                subtitleCard,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
     }
 
     private fun applyCaptionStyle(
         style: CaptionStyleConfig,
+        flowMode: SubtitleFlowMode,
         blockedSuspected: Boolean,
         repositionMode: Boolean,
         maxAllowedWidthPx: Int
     ): Int {
+        attachCardToMode(flowMode)
+
         val baseFamily = when (style.fontFamily) {
             CaptionFontFamily.SANS_SERIF -> Typeface.SANS_SERIF
             CaptionFontFamily.SERIF -> Typeface.SERIF
@@ -592,14 +807,16 @@ class SubtitleOverlayView(
             CaptionTextAlign.RIGHT -> Gravity.END
         }
 
-        if (style.autoLineWrap && style.maxLines > 1) {
-            subtitleCard.isSingleLine = false
-            subtitleCard.maxLines = style.maxLines.coerceIn(2, 6)
-            subtitleCard.ellipsize = null
-        } else {
+        if (flowMode == SubtitleFlowMode.SMOOTH_TICKER) {
             subtitleCard.isSingleLine = true
             subtitleCard.maxLines = 1
-            subtitleCard.ellipsize = TextUtils.TruncateAt.START
+            subtitleCard.ellipsize = null
+            subtitleCard.setHorizontallyScrolling(true)
+        } else {
+            subtitleCard.isSingleLine = false
+            subtitleCard.maxLines = style.maxLines.coerceIn(1, 6) + 1
+            subtitleCard.ellipsize = null
+            subtitleCard.setHorizontallyScrolling(false)
         }
 
         val resolvedTextColor = applyAlphaToColor(style.textColorArgb, style.textOpacity)
@@ -637,22 +854,40 @@ class SubtitleOverlayView(
 
         val padH = context.dp(style.paddingHorizontalDp)
         val padV = context.dp(style.paddingVerticalDp)
-        subtitleCard.setPadding(padH, padV, padH, padV)
-        subtitleCard.background = cardBackground
+        cardViewportFrame.setPadding(padH, padV, padH, padV)
+        subtitleCard.setPadding(0, 0, 0, 0)
 
         val targetMaxW = ((maxAllowedWidthPx * (style.maxWidthPercent / 100f)).roundToInt())
             .coerceAtLeast(context.dp(160))
-        subtitleCard.maxWidth = targetMaxW
-        val cardLp = subtitleCard.layoutParams as LayoutParams
+        val innerMaxW = (targetMaxW - padH * 2).coerceAtLeast(context.dp(80))
+
+        val frameLp = cardViewportFrame.layoutParams as LayoutParams
         if (style.backgroundWidthMode == CaptionBgWidthMode.FILL_MAX_WIDTH) {
-            cardLp.width = targetMaxW
-            subtitleCard.minWidth = targetMaxW
+            frameLp.width = targetMaxW
         } else {
-            cardLp.width = LayoutParams.WRAP_CONTENT
-            subtitleCard.minWidth = 0
+            frameLp.width = LayoutParams.WRAP_CONTENT
         }
-        subtitleCard.layoutParams = cardLp
-        return (targetMaxW - padH * 2).coerceAtLeast(context.dp(80))
+        cardViewportFrame.layoutParams = frameLp
+
+        if (flowMode == SubtitleFlowMode.SMOOTH_TICKER) {
+            subtitleCard.maxWidth = Int.MAX_VALUE
+            subtitleCard.minWidth = 0
+            tickerScrollView.maxViewportWidthPx = innerMaxW
+            tickerScrollView.fillViewportWidthPx =
+                if (style.backgroundWidthMode == CaptionBgWidthMode.FILL_MAX_WIDTH) innerMaxW else 0
+        } else {
+            subtitleCard.maxWidth = innerMaxW
+            val cardLp = subtitleCard.layoutParams as FrameLayout.LayoutParams
+            if (style.backgroundWidthMode == CaptionBgWidthMode.FILL_MAX_WIDTH) {
+                cardLp.width = innerMaxW
+                subtitleCard.minWidth = innerMaxW
+            } else {
+                cardLp.width = FrameLayout.LayoutParams.WRAP_CONTENT
+                subtitleCard.minWidth = 0
+            }
+            subtitleCard.layoutParams = cardLp
+        }
+        return innerMaxW
     }
 
     private fun buildStyledCaptionSpan(

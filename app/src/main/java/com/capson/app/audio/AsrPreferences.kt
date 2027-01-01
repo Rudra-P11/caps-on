@@ -5,26 +5,26 @@ import com.capson.app.nativebridge.AsrWord
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 
 enum class AsrLatencyProfile(val label: String, val subtitle: String) {
-    INSTANT_LIVE("Instant Live", "Lowest word-by-word delay using fast greedy decoding"),
-    BALANCED("Balanced", "Frequent sentence refinement with fast live streaming"),
-    HIGH_ACCURACY("High Accuracy", "Beam search re-decoding for flagship devices")
+    INSTANT_LIVE("Instant Live", "True 320 ms word-by-word streaming with fastest response"),
+    BALANCED("Smooth & Balanced", "Adaptive CPU throttle guard for steady flow on mid-range phones"),
+    HIGH_ACCURACY("High Accuracy", "Beam-4 sentence refinement for flagship devices")
 }
 
 data class AsrRecognitionSettings(
     val cpuThreads: Int = 4,
-    val lowCpuMode: Boolean = true, // throttles heavy full-turn re-decodes so streaming stays responsive on mobile CPUs
+    val lowCpuMode: Boolean = false, // false enables 320 ms refresh + low latency; true throttles heavy re-decodes on slower CPUs
     val beamWidth: Int = 1, // 1 = fast greedy for real-time word-by-word streaming, 4 = higher re-decode beam
     val showProvisionalCaptions: Boolean = true,
     val useParagraphFormatting: Boolean = true,
-    val silenceClearSeconds: Int = 5 // 0 = never auto-clear
+    val silenceClearSeconds: Int = 5, // 0 = never auto-clear
+    val smoothWordPacing: Boolean = true // reveals multi-word ASR bursts progressively instead of flashing 3-4 words at once
 ) {
     val profile: AsrLatencyProfile
         get() = when {
             beamWidth >= 4 -> AsrLatencyProfile.HIGH_ACCURACY
-            !lowCpuMode -> AsrLatencyProfile.BALANCED
+            lowCpuMode -> AsrLatencyProfile.BALANCED
             else -> AsrLatencyProfile.INSTANT_LIVE
         }
 }
@@ -91,13 +91,14 @@ object CaptionWordFormatter {
 object AsrPreferencesRepository {
     private const val PREFS_NAME = "capson_asr_prefs"
     private const val KEY_SCHEMA_VERSION = "asr_schema_version"
-    private const val CURRENT_SCHEMA_VERSION = 3
+    private const val CURRENT_SCHEMA_VERSION = 4
     private const val KEY_THREADS = "asr_threads"
     private const val KEY_LOW_CPU = "asr_low_cpu"
     private const val KEY_BEAM = "asr_beam"
     private const val KEY_PROVISIONAL = "asr_show_provisional"
     private const val KEY_TINYPAR = "asr_use_tinypar"
     private const val KEY_SILENCE_CLEAR_SEC = "asr_silence_clear_sec"
+    private const val KEY_SMOOTH_WORD_PACING = "asr_smooth_word_pacing"
 
     @Volatile
     private var initialized = false
@@ -115,18 +116,20 @@ object AsrPreferencesRepository {
                 prefs.edit()
                     .putInt(KEY_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION)
                     .putInt(KEY_THREADS, 4)
-                    .putBoolean(KEY_LOW_CPU, true)
+                    .putBoolean(KEY_LOW_CPU, false)
                     .putInt(KEY_BEAM, 1)
                     .putInt(KEY_SILENCE_CLEAR_SEC, 5)
+                    .putBoolean(KEY_SMOOTH_WORD_PACING, true)
                     .apply()
             }
             _settings.value = AsrRecognitionSettings(
                 cpuThreads = prefs.getInt(KEY_THREADS, 4).coerceIn(1, 4),
-                lowCpuMode = prefs.getBoolean(KEY_LOW_CPU, true),
+                lowCpuMode = prefs.getBoolean(KEY_LOW_CPU, false),
                 beamWidth = prefs.getInt(KEY_BEAM, 1).coerceIn(1, 4),
                 showProvisionalCaptions = prefs.getBoolean(KEY_PROVISIONAL, true),
                 useParagraphFormatting = prefs.getBoolean(KEY_TINYPAR, true),
-                silenceClearSeconds = prefs.getInt(KEY_SILENCE_CLEAR_SEC, 5).coerceIn(0, 30)
+                silenceClearSeconds = prefs.getInt(KEY_SILENCE_CLEAR_SEC, 5).coerceIn(0, 30),
+                smoothWordPacing = prefs.getBoolean(KEY_SMOOTH_WORD_PACING, true)
             )
             initialized = true
         }
@@ -143,6 +146,7 @@ object AsrPreferencesRepository {
             .putBoolean(KEY_PROVISIONAL, next.showProvisionalCaptions)
             .putBoolean(KEY_TINYPAR, next.useParagraphFormatting)
             .putInt(KEY_SILENCE_CLEAR_SEC, next.silenceClearSeconds.coerceIn(0, 30))
+            .putBoolean(KEY_SMOOTH_WORD_PACING, next.smoothWordPacing)
             .apply()
         _settings.value = next
     }

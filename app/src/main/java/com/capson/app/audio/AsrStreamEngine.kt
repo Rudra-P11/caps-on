@@ -12,7 +12,9 @@ import com.capson.app.nativebridge.AsrStreamEvent
 import com.capson.app.nativebridge.AsrWord
 import com.capson.app.nativebridge.TinyAsrNative
 import java.io.File
+import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
@@ -179,6 +181,12 @@ class AsrStreamEngine(private val context: Context) {
 
     private val committedWords = ArrayList<AsrWord>()
     private val fullTranscriptBuilder = StringBuilder()
+    private val wordPacer = WordRevealPacer()
+    private val pacerExecutor = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "CapsOn-WordPacer").apply { isDaemon = true }
+    }
+    @Volatile
+    private var pendingPacerTask: ScheduledFuture<*>? = null
     private var partialEventCount = 0
     private var commitEventCount = 0
     private var smoothedRtf = 0f
@@ -235,12 +243,15 @@ class AsrStreamEngine(private val context: Context) {
     fun stopAndDestroy() {
         acceptLiveAudio = false
         liveAudioQueue.clear()
+        cancelPacerTick()
+        wordPacer.clear()
         if (running) {
             running = false
             commandQueue.offer(Command.StopAndDestroy)
             workerThread?.let { t -> runCatching { t.join(1_500L) } }
             workerThread = null
         }
+        runCatching { pacerExecutor.shutdownNow() }
     }
 
     private fun runWorkerLoop() {
@@ -261,6 +272,8 @@ class AsrStreamEngine(private val context: Context) {
                         if (currentPackName == null || currentPackName == expectedTzf || currentPackName == cmd.packFileName) {
                             flushPendingAndFinishSession(pcmChunkAccumulator)
                             destroyModelsOnly()
+                            cancelPacerTick()
+                            wordPacer.clear()
                             committedWords.clear()
                             fullTranscriptBuilder.clear()
                             subSessionWordStartIndex = 0
@@ -293,8 +306,8 @@ class AsrStreamEngine(private val context: Context) {
                     }
                     val audio = liveAudioQueue.poll(30L, TimeUnit.MILLISECONDS)
                     if (audio != null) {
-                        // Drain smaller steps when caught up so words update smoothly without 3-4 word bursts.
-                        val maxDrain = if (liveAudioQueue.size > 10) 12 else 2
+                        // Push uniform small chunks unless backed up, avoiding 12-chunk batch bursts.
+                        val maxDrain = if (liveAudioQueue.size > 14) 6 else 1
                         val drained = ArrayList<FloatArray>(maxDrain + 1)
                         drained.add(audio)
                         liveAudioQueue.drainTo(drained, maxDrain)
@@ -551,15 +564,26 @@ class AsrStreamEngine(private val context: Context) {
 
         if (!sawUpdate) return
 
-        val showProvisional = AsrPreferencesRepository.settings.value.showProvisionalCaptions
+        val asrSettings = AsrPreferencesRepository.settings.value
+        val showProvisional = asrSettings.showProvisionalCaptions
         val fullText = fullTranscriptBuilder.toString().trim()
-        val committedTail = CaptionWordFormatter.tailWindow(fullText, maxChars = 160)
+        val committedTail = CaptionWordFormatter.tailWindow(fullText, maxChars = 220)
+        val rawOpen = if (showProvisional) partialOpenText else ""
+        val rawTail = if (showProvisional) partialTailText else ""
+
+        cancelPacerTick()
+        val rendered = wordPacer.submit(
+            committedTail = committedTail,
+            partialOpen = rawOpen,
+            partialTail = rawTail,
+            immediate = fromFinish || !asrSettings.smoothWordPacing
+        )
 
         CaptureRepository.updateCaptionState(
             CaptureRepository.state.value.captionState.copy(
-                committedTailText = committedTail,
-                partialOpenText = if (showProvisional) partialOpenText else "",
-                partialTailText = if (showProvisional) partialTailText else "",
+                committedTailText = rendered.committedTailText,
+                partialOpenText = rendered.partialOpenText,
+                partialTailText = rendered.partialTailText,
                 fullTranscriptText = fullText,
                 committedWordCount = committedWords.size,
                 partialEventCount = partialEventCount,
@@ -570,9 +594,39 @@ class AsrStreamEngine(private val context: Context) {
             )
         )
 
+        if (!fromFinish && asrSettings.smoothWordPacing && wordPacer.hasPendingWords()) {
+            schedulePacerStep(wordPacer.recommendedNextDelayMs())
+        }
+
         if (committedChanged) {
             persistTranscript(force = false)
         }
+    }
+
+    private fun cancelPacerTick() {
+        pendingPacerTask?.cancel(false)
+        pendingPacerTask = null
+    }
+
+    private fun schedulePacerStep(delayMs: Long) {
+        if (!running || pacerExecutor.isShutdown) return
+        pendingPacerTask = runCatching {
+            pacerExecutor.schedule({
+                if (!running) return@schedule
+                val (rendered, nextDelayMs) = wordPacer.step()
+                CaptureRepository.updateCaptionState(
+                    CaptureRepository.state.value.captionState.copy(
+                        committedTailText = rendered.committedTailText,
+                        partialOpenText = rendered.partialOpenText,
+                        partialTailText = rendered.partialTailText,
+                        lastCaptionUpdateMs = System.currentTimeMillis()
+                    )
+                )
+                if (nextDelayMs != null && running) {
+                    schedulePacerStep(nextDelayMs)
+                }
+            }, delayMs, TimeUnit.MILLISECONDS)
+        }.getOrNull()
     }
 
     private fun offsetWords(words: List<AsrWord>): List<AsrWord> {
@@ -623,6 +677,8 @@ class AsrStreamEngine(private val context: Context) {
         if (!current.hasAnyCaptionText) return
         val elapsed = nowMs - current.lastCaptionUpdateMs
         if (current.lastCaptionUpdateMs > 0L && elapsed >= clearSec * 1000L) {
+            cancelPacerTick()
+            wordPacer.clear()
             CaptureRepository.updateCaptionState(
                 current.copy(
                     committedTailText = "",

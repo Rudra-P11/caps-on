@@ -39,6 +39,21 @@ enum class CaptionPositionPreset {
     CUSTOM
 }
 
+enum class SubtitleFlowMode(val label: String, val subtitle: String) {
+    TELEPROMPTER(
+        "Smooth Roll-Up",
+        "Words stay still on screen while completed lines glide up one row"
+    ),
+    SMOOTH_TICKER(
+        "Smooth Ticker",
+        "Continuous single-line horizontal glide with zero sudden jumps"
+    ),
+    PAGE_FLIP(
+        "Clean Paging",
+        "Stationary blocks that advance cleanly when full"
+    )
+}
+
 enum class BubbleShapeStyle(val label: String) {
     CIRCLE("Circle"),
     PILL("Rounded Square"),
@@ -91,7 +106,8 @@ data class CaptionStyleConfig(
     val verticalOffsetDp: Int = 24,
     val maxLines: Int = 2,
     val maxWidthPercent: Int = 90,
-    val autoLineWrap: Boolean = true
+    val autoLineWrap: Boolean = true,
+    val flowMode: SubtitleFlowMode = SubtitleFlowMode.TELEPROMPTER
 ) {
     val effectiveBackgroundOpacity: Float
         get() = if (backgroundTransparent) 0f else backgroundOpacity.coerceIn(0f, 1f)
@@ -410,6 +426,7 @@ object OverlayRepository {
             .put("maxLines", style.maxLines)
             .put("maxWidthPercent", style.maxWidthPercent)
             .put("autoLineWrap", style.autoLineWrap)
+            .put("flowMode", style.flowMode.name)
 
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
@@ -422,6 +439,13 @@ object OverlayRepository {
         val defaults = CaptionStyleConfig()
         return runCatching {
             val obj = JSONObject(raw)
+            val decodedMaxLines = obj.optInt("maxLines", defaults.maxLines).coerceIn(1, 6)
+            val decodedAutoWrap = obj.optBoolean("autoLineWrap", defaults.autoLineWrap)
+            val defaultFlowForLegacy = if (!decodedAutoWrap || decodedMaxLines <= 1) {
+                SubtitleFlowMode.SMOOTH_TICKER
+            } else {
+                defaults.flowMode
+            }
             CaptionStyleConfig(
                 fontFamily = enumByName(obj.optString("fontFamily"), defaults.fontFamily),
                 fontSizeSp = obj.optDouble("fontSizeSp", defaults.fontSizeSp.toDouble()).toFloat().coerceIn(12f, 32f),
@@ -449,9 +473,14 @@ object OverlayRepository {
                 horizontalAlignment = enumByName(obj.optString("horizontalAlignment"), defaults.horizontalAlignment),
                 horizontalMarginDp = obj.optInt("horizontalMarginDp", defaults.horizontalMarginDp).coerceIn(0, 48),
                 verticalOffsetDp = obj.optInt("verticalOffsetDp", defaults.verticalOffsetDp).coerceIn(0, 180),
-                maxLines = obj.optInt("maxLines", defaults.maxLines).coerceIn(1, 6),
+                maxLines = decodedMaxLines,
                 maxWidthPercent = obj.optInt("maxWidthPercent", defaults.maxWidthPercent).coerceIn(50, 100),
-                autoLineWrap = obj.optBoolean("autoLineWrap", defaults.autoLineWrap)
+                autoLineWrap = decodedAutoWrap,
+                flowMode = if (obj.has("flowMode")) {
+                    enumByName(obj.optString("flowMode"), defaultFlowForLegacy)
+                } else {
+                    defaultFlowForLegacy
+                }
             )
         }.getOrDefault(defaults)
     }

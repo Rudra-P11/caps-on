@@ -9,6 +9,7 @@ import android.view.View
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -103,6 +104,7 @@ import com.capson.app.models.ModelManagerState
 import com.capson.app.overlay.OverlayRepository
 import com.capson.app.overlay.OverlayService
 import com.capson.app.overlay.OverlayState
+import com.capson.app.overlay.SubtitleFlowMode
 import kotlinx.coroutines.delay
 
 @Composable
@@ -271,6 +273,7 @@ fun HomeScreen(
         item {
             InAppSubtitleTheaterCard(
                 captureState = captureState,
+                flowMode = overlayState.captionStyle.flowMode,
                 onOpenTheaterMode = { showTheaterReader = true },
                 onCopyCaption = { text -> copyText(context, text) },
                 onSaveSnapshot = {
@@ -575,6 +578,7 @@ private fun LiveCaptionsControlCard(
 @Composable
 private fun InAppSubtitleTheaterCard(
     captureState: CaptureState,
+    flowMode: SubtitleFlowMode,
     onOpenTheaterMode: () -> Unit,
     onCopyCaption: (String) -> Unit,
     onSaveSnapshot: () -> Unit
@@ -675,12 +679,43 @@ private fun InAppSubtitleTheaterCard(
                         )
                     }
                     cap.hasAnyCaptionText -> {
-                        Text(
-                            text = buildLiveTheaterText(cap),
-                            style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
-                            color = Color.White,
-                            maxLines = 3
-                        )
+                        val liveAnnotated = buildLiveTheaterText(cap)
+                        if (flowMode == SubtitleFlowMode.SMOOTH_TICKER) {
+                            val tickerText = remember(liveAnnotated) {
+                                AnnotatedString(
+                                    liveAnnotated.text.replace('\n', ' '),
+                                    liveAnnotated.spanStyles
+                                )
+                            }
+                            val hScroll = rememberScrollState()
+                            LaunchedEffect(tickerText.text) {
+                                hScroll.animateScrollTo(hScroll.maxValue)
+                            }
+                            Text(
+                                text = tickerText,
+                                style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
+                                color = Color.White,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(hScroll)
+                            )
+                        } else {
+                            val vScroll = rememberScrollState()
+                            LaunchedEffect(liveAnnotated.text) {
+                                vScroll.animateScrollTo(vScroll.maxValue)
+                            }
+                            Text(
+                                text = liveAnnotated,
+                                style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
+                                color = Color.White,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 76.dp)
+                                    .verticalScroll(vScroll)
+                            )
+                        }
                     }
                     cap.asrError != null -> {
                         Text(
@@ -1061,7 +1096,7 @@ private fun buildLiveTheaterText(cap: LiveCaptionState): AnnotatedString {
     val provisional = listOf(cap.partialOpenText, cap.partialTailText)
         .filter { it.isNotEmpty() }
         .joinToString(" ")
-    val committedBudget = (135 - provisional.length - 1).coerceAtLeast(24)
+    val committedBudget = (210 - provisional.length - 1).coerceAtLeast(32)
     val trimmedCommitted = if (cap.committedTailText.isNotEmpty()) {
         CaptionWordFormatter.tailWindow(cap.committedTailText, maxChars = committedBudget)
     } else {

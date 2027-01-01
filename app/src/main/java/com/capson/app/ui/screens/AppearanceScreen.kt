@@ -63,6 +63,7 @@ import com.capson.app.overlay.CaptionTextAlign
 import com.capson.app.overlay.OverlayRepository
 import com.capson.app.overlay.OverlayService
 import com.capson.app.overlay.OverlayState
+import com.capson.app.overlay.SubtitleFlowMode
 import com.capson.app.overlay.SubtitleOverlayView
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -143,6 +144,7 @@ fun AppearanceScreen() {
                                 onClick = {
                                     OverlayRepository.updateCaptionStyle(context) {
                                         it.copy(
+                                            flowMode = SubtitleFlowMode.SMOOTH_TICKER,
                                             autoLineWrap = false,
                                             maxLines = 1,
                                             paddingHorizontalDp = 16,
@@ -151,7 +153,20 @@ fun AppearanceScreen() {
                                     }
                                 }
                             ) {
-                                Text("Single-Line (3–5 words)")
+                                Text("1-Line Smooth Ticker")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    OverlayRepository.updateCaptionStyle(context) {
+                                        it.copy(
+                                            flowMode = SubtitleFlowMode.TELEPROMPTER,
+                                            autoLineWrap = true,
+                                            maxLines = 2
+                                        )
+                                    }
+                                }
+                            ) {
+                                Text("2-Line Roll-Up")
                             }
                             OutlinedButton(
                                 onClick = { OverlayRepository.resetToCinematicDefaults(context) }
@@ -553,23 +568,69 @@ fun AppearanceScreen() {
                             }
                         )
 
+                        Text("Subtitle Flow Mode", style = MaterialTheme.typography.labelMedium)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SubtitleFlowMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = style.flowMode == mode,
+                                    onClick = {
+                                        OverlayRepository.updateCaptionStyle(context) { cur ->
+                                            when (mode) {
+                                                SubtitleFlowMode.SMOOTH_TICKER -> cur.copy(
+                                                    flowMode = mode,
+                                                    autoLineWrap = false,
+                                                    maxLines = 1
+                                                )
+                                                SubtitleFlowMode.TELEPROMPTER,
+                                                SubtitleFlowMode.PAGE_FLIP -> cur.copy(
+                                                    flowMode = mode,
+                                                    autoLineWrap = true,
+                                                    maxLines = if (cur.maxLines <= 1) 2 else cur.maxLines
+                                                )
+                                            }
+                                        }
+                                    },
+                                    label = { Text(mode.label) }
+                                )
+                            }
+                        }
+                        Text(
+                            text = style.flowMode.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        Spacer(modifier = Modifier.height(6.dp))
                         Text("Display Lines", style = MaterialTheme.typography.labelMedium)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(
-                                selected = !style.autoLineWrap || style.maxLines == 1,
+                                selected = style.flowMode == SubtitleFlowMode.SMOOTH_TICKER || !style.autoLineWrap || style.maxLines == 1,
                                 onClick = {
                                     OverlayRepository.updateCaptionStyle(context) {
-                                        it.copy(autoLineWrap = false, maxLines = 1)
+                                        it.copy(
+                                            flowMode = SubtitleFlowMode.SMOOTH_TICKER,
+                                            autoLineWrap = false,
+                                            maxLines = 1
+                                        )
                                     }
                                 },
-                                label = { Text("1 Line (3–5 words)") }
+                                label = { Text("1 Line Ticker") }
                             )
                             listOf(2, 3, 4).forEach { count ->
                                 FilterChip(
-                                    selected = style.autoLineWrap && style.maxLines == count,
+                                    selected = style.flowMode != SubtitleFlowMode.SMOOTH_TICKER && style.autoLineWrap && style.maxLines == count,
                                     onClick = {
-                                        OverlayRepository.updateCaptionStyle(context) {
-                                            it.copy(autoLineWrap = true, maxLines = count)
+                                        OverlayRepository.updateCaptionStyle(context) { cur ->
+                                            val nextFlow = if (cur.flowMode == SubtitleFlowMode.SMOOTH_TICKER) {
+                                                SubtitleFlowMode.TELEPROMPTER
+                                            } else {
+                                                cur.flowMode
+                                            }
+                                            cur.copy(
+                                                flowMode = nextFlow,
+                                                autoLineWrap = true,
+                                                maxLines = count
+                                            )
                                         }
                                     },
                                     label = { Text("$count Lines") }
@@ -579,16 +640,25 @@ fun AppearanceScreen() {
 
                         StyleToggleRow(
                             title = "Multi-line Automatic Wrapping",
-                            checked = style.autoLineWrap && style.maxLines > 1,
+                            checked = style.autoLineWrap && style.maxLines > 1 && style.flowMode != SubtitleFlowMode.SMOOTH_TICKER,
                             onCheckedChange = { checked ->
-                                OverlayRepository.updateCaptionStyle(context) {
+                                OverlayRepository.updateCaptionStyle(context) { cur ->
                                     if (checked) {
-                                        it.copy(
+                                        cur.copy(
+                                            flowMode = if (cur.flowMode == SubtitleFlowMode.SMOOTH_TICKER) {
+                                                SubtitleFlowMode.TELEPROMPTER
+                                            } else {
+                                                cur.flowMode
+                                            },
                                             autoLineWrap = true,
-                                            maxLines = if (it.maxLines <= 1) 2 else it.maxLines
+                                            maxLines = if (cur.maxLines <= 1) 2 else cur.maxLines
                                         )
                                     } else {
-                                        it.copy(autoLineWrap = false, maxLines = 1)
+                                        cur.copy(
+                                            flowMode = SubtitleFlowMode.SMOOTH_TICKER,
+                                            autoLineWrap = false,
+                                            maxLines = 1
+                                        )
                                     }
                                 }
                             }
