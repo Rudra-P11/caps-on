@@ -2,6 +2,7 @@ package com.capson.app
 
 import com.capson.app.audio.CaptionWordFormatter
 import com.capson.app.nativebridge.AsrWord
+import com.capson.app.overlay.CaptionBgWidthMode
 import com.capson.app.overlay.CaptionPositionPreset
 import com.capson.app.overlay.CaptionStyleConfig
 import org.junit.Assert.assertEquals
@@ -37,6 +38,7 @@ class CaptionStyleAndFormatterTest {
         assertTrue(style.textShadowEnabled)
         assertTrue(style.autoLineWrap)
         assertEquals(2, style.maxLines)
+        assertEquals(CaptionBgWidthMode.FILL_MAX_WIDTH, style.backgroundWidthMode)
         assertTrue(style.effectiveBackgroundOpacity > 0.7f)
     }
 }

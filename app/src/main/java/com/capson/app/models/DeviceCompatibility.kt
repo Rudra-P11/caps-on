@@ -115,9 +115,19 @@ class OnboardingPreferences(context: Context) {
         get() = prefs.getStringSet(KEY_PREFERRED_PACKS, emptySet()).orEmpty()
         set(value) = prefs.edit().putStringSet(KEY_PREFERRED_PACKS, value.toSet()).apply()
 
+    var hasSeenFeatureGuide: Boolean
+        get() = prefs.getBoolean(KEY_SEEN_FEATURE_GUIDE, false)
+        set(value) = prefs.edit().putBoolean(KEY_SEEN_FEATURE_GUIDE, value).apply()
+
+    var hasDismissedHomeTips: Boolean
+        get() = prefs.getBoolean(KEY_DISMISSED_HOME_TIPS, false)
+        set(value) = prefs.edit().putBoolean(KEY_DISMISSED_HOME_TIPS, value).apply()
+
     companion object {
         private const val KEY_COMPLETED_FIRST_LAUNCH = "completed_first_launch"
         private const val KEY_DISMISSED_PERMISSION_POPUP = "dismissed_permission_popup"
         private const val KEY_PREFERRED_PACKS = "preferred_pack_files"
+        private const val KEY_SEEN_FEATURE_GUIDE = "seen_feature_guide"
+        private const val KEY_DISMISSED_HOME_TIPS = "dismissed_home_tips"
     }
 }

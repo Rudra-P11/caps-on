@@ -101,6 +101,7 @@ import com.capson.app.media.MediaCaptionProject
 import com.capson.app.media.MediaCaptionRepository
 import com.capson.app.media.MediaSubtitleSync
 import com.capson.app.models.MilestoneRegistry
+import com.capson.app.overlay.CaptionBgWidthMode
 import com.capson.app.overlay.CaptionFontFamily
 import com.capson.app.overlay.CaptionStyleConfig
 import com.capson.app.overlay.CaptionTextAlign
@@ -690,7 +691,13 @@ private fun PlayerSubtitleBadge(
 
     Box(
         modifier = modifier
-            .fillMaxWidth(style.maxWidthPercent / 100f)
+            .then(
+                if (style.backgroundWidthMode == CaptionBgWidthMode.FILL_MAX_WIDTH) {
+                    Modifier.fillMaxWidth(style.maxWidthPercent / 100f)
+                } else {
+                    Modifier
+                }
+            )
             .clip(RoundedCornerShape(style.cornerRadiusDp.dp))
             .background(bgColor)
             .padding(horizontal = style.paddingHorizontalDp.dp, vertical = style.paddingVerticalDp.dp),

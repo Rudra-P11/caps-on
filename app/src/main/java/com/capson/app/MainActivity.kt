@@ -51,6 +51,7 @@ import com.capson.app.media.MediaCaptionRepository
 import com.capson.app.models.DeviceCompatibility
 import com.capson.app.models.OnboardingPreferences
 import com.capson.app.ui.screens.AppearanceScreen
+import com.capson.app.ui.screens.FeatureGuideDialog
 import com.capson.app.ui.screens.FirstLaunchLanguageDialog
 import com.capson.app.ui.screens.HistoryScreen
 import com.capson.app.ui.screens.HomeScreen
@@ -119,6 +120,10 @@ private fun CapsOnApp(
     val onboardingPrefs = remember { OnboardingPreferences(context) }
 
     var deviceSnapshot by remember { mutableStateOf(DeviceCompatibility.inspect(context)) }
+    var showFeatureGuide by remember {
+        mutableStateOf(!onboardingPrefs.hasSeenFeatureGuide)
+    }
+    var guideTriggeredManually by remember { mutableStateOf(false) }
     var showPermissionPopup by remember {
         mutableStateOf(
             !deviceSnapshot.areCorePermissionsGranted &&
@@ -212,7 +217,16 @@ private fun CapsOnApp(
         onConsumedRequestedRoute()
     }
 
-    if (showPermissionPopup) {
+    if (showFeatureGuide) {
+        FeatureGuideDialog(
+            isFirstTimeWelcome = !guideTriggeredManually,
+            onDismiss = {
+                onboardingPrefs.hasSeenFeatureGuide = true
+                showFeatureGuide = false
+                guideTriggeredManually = false
+            }
+        )
+    } else if (showPermissionPopup) {
         PermissionSetupDialog(
             snapshot = deviceSnapshot,
             onGrantRecordAudio = {
@@ -339,7 +353,11 @@ private fun CapsOnApp(
                             }
                         },
                         onOpenPermissionPopup = { showPermissionPopup = true },
-                        onOpenSettings = openSettings
+                        onOpenSettings = openSettings,
+                        onOpenGuide = {
+                            guideTriggeredManually = true
+                            showFeatureGuide = true
+                        }
                     )
                 }
                 composable(TopDestination.Media.route) {

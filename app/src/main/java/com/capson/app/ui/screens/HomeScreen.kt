@@ -29,6 +29,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -48,6 +49,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -88,6 +90,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.capson.app.audio.AsrPreferencesRepository
+import com.capson.app.audio.AsrRecognitionSettings
 import com.capson.app.audio.CaptionWordFormatter
 import com.capson.app.audio.CaptureRepository
 import com.capson.app.audio.CaptureService
@@ -96,12 +100,14 @@ import com.capson.app.audio.CaptureState
 import com.capson.app.audio.CaptureStatus
 import com.capson.app.audio.LanguagePhase
 import com.capson.app.audio.LiveCaptionState
+import com.capson.app.audio.VoiceSensitivity
 import com.capson.app.models.DeviceCompatibility
 import com.capson.app.models.DeviceCompatibilitySnapshot
 import com.capson.app.models.DownloadStage
 import com.capson.app.models.MilestoneRegistry
 import com.capson.app.models.ModelDownloadManager
 import com.capson.app.models.ModelManagerState
+import com.capson.app.models.OnboardingPreferences
 import com.capson.app.overlay.OverlayRepository
 import com.capson.app.overlay.OverlayService
 import com.capson.app.overlay.OverlayState
@@ -112,23 +118,28 @@ import kotlinx.coroutines.delay
 fun HomeScreen(
     onOpenStyle: () -> Unit,
     onOpenPermissionPopup: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenGuide: () -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val onboardingPrefs = remember { OnboardingPreferences(context) }
 
     LaunchedEffect(Unit) {
         OverlayRepository.ensureLoaded(context)
         CaptureRepository.ensureLoaded(context)
         ModelDownloadManager.ensureInitialized(context)
+        AsrPreferencesRepository.ensureLoaded(context)
     }
 
     val overlayState by OverlayRepository.state.collectAsStateWithLifecycle()
     val captureState by CaptureRepository.state.collectAsStateWithLifecycle()
     val modelState by ModelDownloadManager.state.collectAsStateWithLifecycle()
+    val asrSettings by AsrPreferencesRepository.settings.collectAsStateWithLifecycle()
 
     var showLanguageSelector by remember { mutableStateOf(false) }
     var showTheaterReader by remember { mutableStateOf(false) }
+    var showQuickTips by remember { mutableStateOf(!onboardingPrefs.hasDismissedHomeTips) }
     var deviceSnapshot by remember { mutableStateOf(DeviceCompatibility.inspect(context)) }
     var resumeTick by remember { mutableStateOf(0) }
 
@@ -248,6 +259,12 @@ fun HomeScreen(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                         )
                     }
+                    IconButton(onClick = onOpenGuide) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
+                            contentDescription = "Quick guide"
+                        )
+                    }
                     IconButton(onClick = onOpenSettings) {
                         Icon(
                             imageVector = Icons.Rounded.Settings,
@@ -258,10 +275,23 @@ fun HomeScreen(
             }
         }
 
+        if (showQuickTips) {
+            item {
+                QuickStartTipsCard(
+                    onOpenFullGuide = onOpenGuide,
+                    onDismissTips = {
+                        onboardingPrefs.hasDismissedHomeTips = true
+                        showQuickTips = false
+                    }
+                )
+            }
+        }
+
         item {
             LiveCaptionsControlCard(
                 captureState = captureState,
                 modelState = modelState,
+                asrSettings = asrSettings,
                 deviceSnapshot = deviceSnapshot,
                 onRequestAudioPermission = {
                     recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -276,7 +306,41 @@ fun HomeScreen(
                 onResumeCapture = { CaptureService.resume(context) },
                 onStopCapture = { CaptureService.stop(context) },
                 onOpenLanguageSelector = { showLanguageSelector = true },
-                onRedetectLanguage = { CaptureRepository.enableAutoDetectAndApply(context) }
+                onRedetectLanguage = { CaptureRepository.enableAutoDetectAndApply(context) },
+                onToggleAudioSource = {
+                    val nextMic = !captureState.settings.microphoneFallbackEnabled
+                    CaptureRepository.updateSettings(context) {
+                        it.copy(microphoneFallbackEnabled = nextMic)
+                    }
+                    val label = if (nextMic) "Speaker Mic mode" else "App Audio capture"
+                    Toast.makeText(
+                        context,
+                        if (captureState.isRunning) "$label enabled — tap Stop & Start to switch active stream" else "Switched to $label",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                },
+                onCycleSensitivity = {
+                    val next = when (asrSettings.voiceSensitivity) {
+                        VoiceSensitivity.STANDARD -> VoiceSensitivity.SENSITIVE
+                        VoiceSensitivity.SENSITIVE -> VoiceSensitivity.WHISPER_BOOST
+                        VoiceSensitivity.WHISPER_BOOST -> VoiceSensitivity.STANDARD
+                    }
+                    AsrPreferencesRepository.update(context) { it.copy(voiceSensitivity = next) }
+                    Toast.makeText(context, "Voice sensitivity: ${next.label}", Toast.LENGTH_SHORT).show()
+                },
+                onSwitchToMicFallbackNow = {
+                    CaptureRepository.updateSettings(context) {
+                        it.copy(microphoneFallbackEnabled = true)
+                    }
+                    CaptureService.stop(context)
+                    Toast.makeText(context, "Switched to Speaker Mic — tap Start Live Captions (Mic)", Toast.LENGTH_SHORT).show()
+                },
+                onBoostNow = {
+                    AsrPreferencesRepository.update(context) {
+                        it.copy(voiceSensitivity = VoiceSensitivity.WHISPER_BOOST)
+                    }
+                    Toast.makeText(context, "Whisper Boost enabled", Toast.LENGTH_SHORT).show()
+                }
             )
         }
 
@@ -335,6 +399,7 @@ fun HomeScreen(
 private fun LiveCaptionsControlCard(
     captureState: CaptureState,
     modelState: ModelManagerState,
+    asrSettings: AsrRecognitionSettings,
     deviceSnapshot: DeviceCompatibilitySnapshot,
     onRequestAudioPermission: () -> Unit,
     onStartLiveCaptions: () -> Unit,
@@ -342,7 +407,11 @@ private fun LiveCaptionsControlCard(
     onResumeCapture: () -> Unit,
     onStopCapture: () -> Unit,
     onOpenLanguageSelector: () -> Unit,
-    onRedetectLanguage: () -> Unit
+    onRedetectLanguage: () -> Unit,
+    onToggleAudioSource: () -> Unit,
+    onCycleSensitivity: () -> Unit,
+    onSwitchToMicFallbackNow: () -> Unit,
+    onBoostNow: () -> Unit
 ) {
     val langState = captureState.languageState
     val languageSummary = when {
@@ -376,14 +445,10 @@ private fun LiveCaptionsControlCard(
                     Text(languageSummary)
                 }
 
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = MaterialTheme.colorScheme.surfaceVariant
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                FilterChip(
+                    selected = captureState.settings.microphoneFallbackEnabled,
+                    onClick = onToggleAudioSource,
+                    leadingIcon = {
                         Icon(
                             imageVector = if (captureState.settings.microphoneFallbackEnabled) {
                                 Icons.Rounded.Mic
@@ -391,20 +456,28 @@ private fun LiveCaptionsControlCard(
                                 Icons.Rounded.GraphicEq
                             },
                             contentDescription = null,
-                            modifier = Modifier.size(15.dp),
-                            tint = MaterialTheme.colorScheme.primary
+                            modifier = Modifier.size(15.dp)
                         )
-                        Spacer(modifier = Modifier.width(5.dp))
+                    },
+                    label = {
                         Text(
-                            text = if (captureState.settings.microphoneFallbackEnabled) {
-                                "Speaker Mic"
-                            } else {
-                                "App Audio"
-                            },
-                            style = MaterialTheme.typography.labelMedium
+                            if (captureState.settings.microphoneFallbackEnabled) "Speaker Mic" else "App Audio"
                         )
                     }
-                }
+                )
+
+                FilterChip(
+                    selected = asrSettings.voiceSensitivity != VoiceSensitivity.STANDARD,
+                    onClick = onCycleSensitivity,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    },
+                    label = { Text(asrSettings.voiceSensitivity.label) }
+                )
             }
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -465,6 +538,23 @@ private fun LiveCaptionsControlCard(
                     color = MaterialTheme.colorScheme.secondary,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (captureState.isBlockedOrDrmSuspected) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Button(onClick = onSwitchToMicFallbackNow) {
+                        Icon(Icons.Rounded.Mic, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Use Speaker Mic Instead")
+                    }
+                } else if (captureState.isReceivingNonSilentAudio &&
+                    captureState.rmsLevel in 0.0004f..0.014f &&
+                    captureState.vadSpeechProb < 0.25f &&
+                    asrSettings.voiceSensitivity != VoiceSensitivity.WHISPER_BOOST
+                ) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedButton(onClick = onBoostNow) {
+                        Text("Audio sounds quiet — Enable Whisper Boost")
+                    }
+                }
             } else {
                 Text(
                     text = if (modelState.installedPacks.isEmpty()) {
@@ -580,6 +670,46 @@ private fun LiveCaptionsControlCard(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickStartTipsCard(
+    onOpenFullGuide: () -> Unit,
+    onDismissTips: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
+        )
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Quick Start (4 Things to Know)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                TextButton(onClick = onDismissTips) {
+                    Text("Hide Tips")
+                }
+            }
+            Text(
+                text = "1. Tap Start Live Captions, then play any video or stream.\n" +
+                    "2. Tap the floating CC button anytime to pause, hide, or move subtitles.\n" +
+                    "3. Use the Movies tab to pre-caption saved video files & watch offline.\n" +
+                    "4. Customize fonts, 1-line ticker, or full-width bar anytime in Style.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            TextButton(onClick = onOpenFullGuide) {
+                Text("Open 5-Step Feature Guide")
             }
         }
     }

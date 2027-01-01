@@ -1,5 +1,8 @@
 package com.capson.app.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
@@ -24,6 +27,7 @@ import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -540,6 +544,19 @@ fun MediaCaptionsScreen(
                                 Icon(Icons.Rounded.BookmarkAdd, null, Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("To History")
+                            }
+                            if (project.fullText.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("CapsOn Subtitles", project.fullText))
+                                        Toast.makeText(context, "Copied full transcript", Toast.LENGTH_SHORT).show()
+                                    }
+                                ) {
+                                    Icon(Icons.Rounded.ContentCopy, null, Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Copy Text")
+                                }
                             }
                         }
                     }

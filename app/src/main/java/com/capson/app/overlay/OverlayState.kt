@@ -97,7 +97,7 @@ data class CaptionStyleConfig(
     val paddingHorizontalDp: Int = 14,
     val paddingVerticalDp: Int = 8,
     val cornerRadiusDp: Int = 10,
-    val backgroundWidthMode: CaptionBgWidthMode = CaptionBgWidthMode.WRAP_TEXT,
+    val backgroundWidthMode: CaptionBgWidthMode = CaptionBgWidthMode.FILL_MAX_WIDTH,
 
     // Position & layout
     val positionPreset: CaptionPositionPreset = CaptionPositionPreset.BOTTOM,
@@ -174,6 +174,8 @@ object OverlayRepository {
     private const val KEY_BUBBLE_LABEL = "bubble_label"
     private const val KEY_PREVIEW_VISIBLE = "preview_visible"
     private const val KEY_CAPTION_STYLE_JSON = "caption_style_json"
+    private const val KEY_STYLE_SCHEMA_VERSION = "caption_style_schema_version"
+    private const val CURRENT_STYLE_SCHEMA_VERSION = 2
 
     @Volatile
     private var initialized = false
@@ -187,7 +189,12 @@ object OverlayRepository {
             if (initialized) return
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val styleJson = prefs.getString(KEY_CAPTION_STYLE_JSON, null)
-            val loadedStyle = decodeStyle(styleJson)
+            var loadedStyle = decodeStyle(styleJson)
+            val savedSchema = prefs.getInt(KEY_STYLE_SCHEMA_VERSION, 0)
+            if (savedSchema < CURRENT_STYLE_SCHEMA_VERSION) {
+                loadedStyle = loadedStyle.copy(backgroundWidthMode = CaptionBgWidthMode.FILL_MAX_WIDTH)
+                prefs.edit().putInt(KEY_STYLE_SCHEMA_VERSION, CURRENT_STYLE_SCHEMA_VERSION).apply()
+            }
             _state.update { current ->
                 current.copy(
                     bubbleXFraction = prefs.getFloat(KEY_BUBBLE_X, current.bubbleXFraction).coerceIn(0f, 1f),
