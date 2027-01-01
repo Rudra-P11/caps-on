@@ -20,16 +20,21 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -65,6 +70,9 @@ import com.capson.app.overlay.OverlayService
 import com.capson.app.overlay.OverlayState
 import com.capson.app.overlay.SubtitleFlowMode
 import com.capson.app.overlay.SubtitleOverlayView
+import com.capson.app.ui.components.CoachTourController
+import com.capson.app.ui.components.TourTargetId
+import com.capson.app.ui.components.coachTarget
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -92,18 +100,66 @@ private val bgSwatches = listOf(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun AppearanceScreen() {
+fun AppearanceScreen(
+    tourController: CoachTourController? = null,
+    onReplayStyleTour: () -> Unit = {},
+    onOpenSettings: () -> Unit = {}
+) {
     val context = LocalContext.current
     LaunchedEffect(Unit) {
         OverlayRepository.ensureLoaded(context)
     }
     val overlayState by OverlayRepository.state.collectAsStateWithLifecycle()
     val style = overlayState.captionStyle
+    val listState = rememberLazyListState()
+
+    val tourStep = tourController?.currentStep
+    LaunchedEffect(tourStep?.targetId) {
+        if (tourStep?.route == "style" && tourStep.scrollItemIndex != null) {
+            listState.animateScrollToItem(tourStep.scrollItemIndex)
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp, top = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Subtitle Style",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Customize fonts, full-width box, line flow & floating CC bubble",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onReplayStyleTour) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
+                        contentDescription = "Tour Style Options"
+                    )
+                }
+                IconButton(onClick = onOpenSettings) {
+                    Icon(
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = "Settings"
+                    )
+                }
+            }
+        }
+
         // Pinned live preview so every slider/toggle change is immediately visible.
         LiveStylePreviewCard(
             overlayState = overlayState,
+            modifier = Modifier.coachTarget(tourController, TourTargetId.STYLE_LIVE_PREVIEW),
             onToggleOverlayPreview = {
                 if (!DeviceCompatibility.inspect(context).hasOverlayPermission) {
                     DeviceCompatibility.openOverlaySettings(context)
@@ -121,6 +177,7 @@ fun AppearanceScreen() {
         )
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 16.dp),
@@ -128,7 +185,9 @@ fun AppearanceScreen() {
         ) {
             item {
                 Spacer(modifier = Modifier.height(4.dp))
-                Card {
+                Card(
+                    modifier = Modifier.coachTarget(tourController, TourTargetId.STYLE_QUICK_PRESETS)
+                ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Text(
                             text = "Quick Style Presets",
@@ -210,7 +269,9 @@ fun AppearanceScreen() {
             }
 
             item {
-                Card {
+                Card(
+                    modifier = Modifier.coachTarget(tourController, TourTargetId.STYLE_TEXT_APPEARANCE)
+                ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Text(
                             text = "Text Appearance",
@@ -399,7 +460,9 @@ fun AppearanceScreen() {
             }
 
             item {
-                Card {
+                Card(
+                    modifier = Modifier.coachTarget(tourController, TourTargetId.STYLE_BACKGROUND_BOX)
+                ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Text(
                             text = "Background Box",
@@ -495,7 +558,9 @@ fun AppearanceScreen() {
             }
 
             item {
-                Card {
+                Card(
+                    modifier = Modifier.coachTarget(tourController, TourTargetId.STYLE_POSITION_FLOW)
+                ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Text(
                             text = "Position & Layout",
@@ -682,7 +747,9 @@ fun AppearanceScreen() {
             }
 
             item {
-                Card {
+                Card(
+                    modifier = Modifier.coachTarget(tourController, TourTargetId.STYLE_BUBBLE_CONTROLS)
+                ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Text(
                             text = "Floating Control Button",
@@ -790,6 +857,7 @@ fun AppearanceScreen() {
 @Composable
 private fun LiveStylePreviewCard(
     overlayState: OverlayState,
+    modifier: Modifier = Modifier,
     onToggleOverlayPreview: () -> Unit,
     onResetCinematic: () -> Unit
 ) {
@@ -797,9 +865,9 @@ private fun LiveStylePreviewCard(
     val previewState = overlayState.copy(isRepositionMode = false, isPreviewTextVisible = true)
 
     Card(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 6.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(modifier = Modifier.padding(12.dp)) {

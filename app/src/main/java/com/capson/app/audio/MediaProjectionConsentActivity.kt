@@ -6,7 +6,6 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import com.capson.app.diagnostics.DiagnosticLogRepository
-import com.capson.app.models.PrewarmedModelsCache
 
 class MediaProjectionConsentActivity : ComponentActivity() {
     private var launchedPrompt = false

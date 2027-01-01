@@ -22,7 +22,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Cancel
@@ -81,6 +83,9 @@ import com.capson.app.media.MediaSubtitleSync
 import com.capson.app.media.MediaTranscriptionService
 import com.capson.app.models.MilestoneRegistry
 import com.capson.app.models.ModelDownloadManager
+import com.capson.app.ui.components.CoachTourController
+import com.capson.app.ui.components.TourTargetId
+import com.capson.app.ui.components.coachTarget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -90,7 +95,9 @@ import java.util.Locale
 @Composable
 fun MediaCaptionsScreen(
     onOpenSettings: () -> Unit,
-    onWatchProject: (MediaCaptionProject) -> Unit
+    onWatchProject: (MediaCaptionProject) -> Unit,
+    onOpenTour: () -> Unit = {},
+    tourController: CoachTourController? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -106,6 +113,15 @@ fun MediaCaptionsScreen(
     val activeJob by MediaCaptionRepository.activeJob.collectAsStateWithLifecycle()
     val modelState by ModelDownloadManager.state.collectAsStateWithLifecycle()
     val asrSettings by AsrPreferencesRepository.settings.collectAsStateWithLifecycle()
+    val listState = rememberLazyListState()
+
+    val tourStep = tourController?.currentStep
+    LaunchedEffect(tourStep?.targetId, activeJob.status) {
+        if (tourStep?.route == "media" && tourStep.targetId == TourTargetId.MOVIES_PICK_BUTTON) {
+            val pickerIndex = if (activeJob.status != MediaJobStatus.IDLE) 2 else 1
+            listState.animateScrollToItem(pickerIndex)
+        }
+    }
 
     var pendingInspection by remember { mutableStateOf<MediaInspectionResult?>(null) }
     var inspectingUri by remember { mutableStateOf(false) }
@@ -209,6 +225,7 @@ fun MediaCaptionsScreen(
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),
@@ -233,11 +250,19 @@ fun MediaCaptionsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                IconButton(onClick = onOpenSettings) {
-                    Icon(
-                        imageVector = Icons.Rounded.Settings,
-                        contentDescription = "Settings"
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onOpenTour) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
+                            contentDescription = "Tour Movies & Media"
+                        )
+                    }
+                    IconButton(onClick = onOpenSettings) {
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = "Settings"
+                        )
+                    }
                 }
             }
         }
@@ -285,7 +310,9 @@ fun MediaCaptionsScreen(
                     Button(
                         onClick = { mediaPicker.launch(arrayOf("video/*", "audio/*")) },
                         enabled = !activeJob.isRunning && !inspectingUri,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .coachTarget(tourController, TourTargetId.MOVIES_PICK_BUTTON)
                     ) {
                         Icon(Icons.Rounded.FolderOpen, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))

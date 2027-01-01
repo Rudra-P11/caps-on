@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -93,6 +94,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.capson.app.audio.AsrPreferencesRepository
 import com.capson.app.audio.AsrRecognitionSettings
 import com.capson.app.audio.CaptionWordFormatter
+import com.capson.app.audio.CaptureConsentHelper
 import com.capson.app.audio.CaptureRepository
 import com.capson.app.audio.CaptureService
 import com.capson.app.audio.CaptureSourceMode
@@ -112,6 +114,9 @@ import com.capson.app.overlay.OverlayRepository
 import com.capson.app.overlay.OverlayService
 import com.capson.app.overlay.OverlayState
 import com.capson.app.overlay.SubtitleFlowMode
+import com.capson.app.ui.components.CoachTourController
+import com.capson.app.ui.components.TourTargetId
+import com.capson.app.ui.components.coachTarget
 import kotlinx.coroutines.delay
 
 @Composable
@@ -119,7 +124,8 @@ fun HomeScreen(
     onOpenStyle: () -> Unit,
     onOpenPermissionPopup: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenGuide: () -> Unit
+    onOpenGuide: () -> Unit,
+    tourController: CoachTourController? = null
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -153,6 +159,48 @@ fun HomeScreen(
         contract = ActivityResultContracts.RequestPermission()
     ) {
         deviceSnapshot = DeviceCompatibility.inspect(context)
+    }
+
+    val screenCastLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        CaptureConsentHelper.handleActivityResult(context, result.resultCode, result.data)
+    }
+
+    fun startLiveCastFromHome() {
+        OverlayRepository.setCaptionVisible(true)
+        if (!overlayState.isOverlayServiceRunning && deviceSnapshot.hasOverlayPermission) {
+            OverlayService.start(context)
+        }
+        if (captureState.settings.microphoneFallbackEnabled) {
+            CaptureService.startRequestedMode(context)
+        } else {
+            CaptureRepository.setRequestingConsent()
+            runCatching {
+                screenCastLauncher.launch(CaptureConsentHelper.buildScreenCaptureIntent(context))
+            }.onFailure { err ->
+                CaptureRepository.setIdle(
+                    error = "Screen cast prompt failed (${err.message ?: "blocked"}). Use Speaker Mic below or check Pop-up Settings.",
+                    castBlockedBySystem = true
+                )
+            }
+        }
+    }
+
+    val listState = rememberLazyListState()
+    val quickTipsOffset = if (showQuickTips) 1 else 0
+    val activeTourStep = tourController?.currentStep
+    LaunchedEffect(activeTourStep?.targetId, quickTipsOffset) {
+        if (activeTourStep?.route == "home") {
+            when (activeTourStep.targetId) {
+                TourTargetId.HOME_LIVE_CAST_BTN,
+                TourTargetId.HOME_LANGUAGE_CHIP,
+                TourTargetId.HOME_SOURCE_CHIP,
+                TourTargetId.HOME_SENSITIVITY_CHIP -> listState.animateScrollToItem(1 + quickTipsOffset)
+                TourTargetId.HOME_OVERLAY_CARD -> listState.animateScrollToItem(3 + quickTipsOffset)
+                else -> {}
+            }
+        }
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -205,6 +253,7 @@ fun HomeScreen(
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),
@@ -262,7 +311,7 @@ fun HomeScreen(
                     IconButton(onClick = onOpenGuide) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
-                            contentDescription = "Quick guide"
+                            contentDescription = "Interactive guided tour"
                         )
                     }
                     IconButton(onClick = onOpenSettings) {
@@ -296,12 +345,7 @@ fun HomeScreen(
                 onRequestAudioPermission = {
                     recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 },
-                onStartLiveCaptions = {
-                    if (!overlayState.isOverlayServiceRunning && deviceSnapshot.hasOverlayPermission) {
-                        OverlayService.start(context)
-                    }
-                    CaptureService.startRequestedMode(context)
-                },
+                onStartLiveCaptions = ::startLiveCastFromHome,
                 onPauseCapture = { CaptureService.pause(context) },
                 onResumeCapture = { CaptureService.resume(context) },
                 onStopCapture = { CaptureService.stop(context) },
@@ -333,14 +377,19 @@ fun HomeScreen(
                         it.copy(microphoneFallbackEnabled = true)
                     }
                     CaptureService.stop(context)
-                    Toast.makeText(context, "Switched to Speaker Mic — tap Start Live Captions (Mic)", Toast.LENGTH_SHORT).show()
+                    CaptureService.startMicrophoneFallback(context)
+                    Toast.makeText(context, "Switched Live Cast to Speaker Mic", Toast.LENGTH_SHORT).show()
+                },
+                onOpenOemPopupFix = {
+                    DeviceCompatibility.openOemPopupSettings(context)
                 },
                 onBoostNow = {
                     AsrPreferencesRepository.update(context) {
                         it.copy(voiceSensitivity = VoiceSensitivity.WHISPER_BOOST)
                     }
                     Toast.makeText(context, "Whisper Boost enabled", Toast.LENGTH_SHORT).show()
-                }
+                },
+                tourController = tourController
             )
         }
 
@@ -371,7 +420,8 @@ fun HomeScreen(
                 onResetPositions = { OverlayRepository.resetPositions(context) },
                 onOpenOverlaySettings = { DeviceCompatibility.openOverlaySettings(context) },
                 onOpenAppInfo = { DeviceCompatibility.openAppDetailsSettings(context) },
-                onOpenStyle = onOpenStyle
+                onOpenStyle = onOpenStyle,
+                tourController = tourController
             )
         }
 
@@ -411,7 +461,9 @@ private fun LiveCaptionsControlCard(
     onToggleAudioSource: () -> Unit,
     onCycleSensitivity: () -> Unit,
     onSwitchToMicFallbackNow: () -> Unit,
-    onBoostNow: () -> Unit
+    onOpenOemPopupFix: () -> Unit,
+    onBoostNow: () -> Unit,
+    tourController: CoachTourController?
 ) {
     val langState = captureState.languageState
     val languageSummary = when {
@@ -435,7 +487,10 @@ private fun LiveCaptionsControlCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                OutlinedButton(onClick = onOpenLanguageSelector) {
+                OutlinedButton(
+                    onClick = onOpenLanguageSelector,
+                    modifier = Modifier.coachTarget(tourController, TourTargetId.HOME_LANGUAGE_CHIP)
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.Translate,
                         contentDescription = null,
@@ -448,6 +503,7 @@ private fun LiveCaptionsControlCard(
                 FilterChip(
                     selected = captureState.settings.microphoneFallbackEnabled,
                     onClick = onToggleAudioSource,
+                    modifier = Modifier.coachTarget(tourController, TourTargetId.HOME_SOURCE_CHIP),
                     leadingIcon = {
                         Icon(
                             imageVector = if (captureState.settings.microphoneFallbackEnabled) {
@@ -469,6 +525,7 @@ private fun LiveCaptionsControlCard(
                 FilterChip(
                     selected = asrSettings.voiceSensitivity != VoiceSensitivity.STANDARD,
                     onClick = onCycleSensitivity,
+                    modifier = Modifier.coachTarget(tourController, TourTargetId.HOME_SENSITIVITY_CHIP),
                     leadingIcon = {
                         Icon(
                             imageVector = Icons.Rounded.Tune,
@@ -558,9 +615,9 @@ private fun LiveCaptionsControlCard(
             } else {
                 Text(
                     text = if (modelState.installedPacks.isEmpty()) {
-                        "Tap Start Live Captions on any video—CapsOn downloads your language automatically, or pick one above."
+                        "Tap Start Live Cast on any video—CapsOn downloads your language automatically, or pick one above."
                     } else {
-                        "Tap Start Live Captions, then play any video, movie, stream, or podcast."
+                        "Tap Start Live Cast, then play any video, movie, stream, or podcast."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -574,11 +631,29 @@ private fun LiveCaptionsControlCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error
                 )
+                if (captureState.castBlockedBySystem && !captureState.settings.microphoneFallbackEnabled) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Button(onClick = onSwitchToMicFallbackNow) {
+                            Icon(Icons.Rounded.Mic, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Use Speaker Mic Instead")
+                        }
+                        OutlinedButton(onClick = onOpenOemPopupFix) {
+                            Text("Pop-up Settings")
+                        }
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.height(14.dp))
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .coachTarget(tourController, TourTargetId.HOME_LIVE_CAST_BTN),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -604,9 +679,9 @@ private fun LiveCaptionsControlCard(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     if (captureState.settings.microphoneFallbackEnabled) {
-                                        "Start Live Captions (Mic)"
+                                        "Start Live Cast (Mic)"
                                     } else {
-                                        "Start Live Captions"
+                                        "Start Live Cast"
                                     }
                                 )
                             }
@@ -617,7 +692,7 @@ private fun LiveCaptionsControlCard(
                                 enabled = false,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text("Confirm Android Capture Prompt...")
+                                Text("Confirm Android Screen Cast Prompt...")
                             }
                         }
                         CaptureStatus.CAPTURING, CaptureStatus.BLOCKED_OR_SILENT -> {
@@ -642,7 +717,7 @@ private fun LiveCaptionsControlCard(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Stop")
+                                Text("Turn Off Live Cast")
                             }
                             OutlinedButton(onClick = onRedetectLanguage) {
                                 Icon(
@@ -701,15 +776,15 @@ private fun QuickStartTipsCard(
                 }
             }
             Text(
-                text = "1. Tap Start Live Captions, then play any video or stream.\n" +
-                    "2. Tap the floating CC button anytime to pause, hide, or move subtitles.\n" +
-                    "3. Use the Movies tab to pre-caption saved video files & watch offline.\n" +
+                text = "1. Tap Start Live Cast, then play any video or stream.\n" +
+                    "2. Tap the floating CC button anytime for Live Cast On/Off, Captions On/Off, or Settings.\n" +
+                    "3. Use the Movies tab to pre-caption saved video files & edit or export .srt.\n" +
                     "4. Customize fonts, 1-line ticker, or full-width bar anytime in Style.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             TextButton(onClick = onOpenFullGuide) {
-                Text("Open 5-Step Feature Guide")
+                Text("Start Interactive Arrow Tour")
             }
         }
     }
@@ -983,9 +1058,11 @@ private fun FloatingOverlayControlCard(
     onResetPositions: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
     onOpenAppInfo: () -> Unit,
-    onOpenStyle: () -> Unit
+    onOpenStyle: () -> Unit,
+    tourController: CoachTourController?
 ) {
     Card(
+        modifier = Modifier.coachTarget(tourController, TourTargetId.HOME_OVERLAY_CARD),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -1024,7 +1101,7 @@ private fun FloatingOverlayControlCard(
                     overlayState.isRepositionMode ->
                         "Drag the subtitle box anywhere on screen, then tap Lock."
                     overlayState.isOverlayServiceRunning ->
-                        "Floating button active — tap CC over any app to pause, hide, or move subtitles."
+                        "Floating CC button active — tap it over any app for Live Cast On/Off, Captions On/Off, and Settings."
                     deviceSnapshot.hasOverlayPermission ->
                         "Show subtitles floating directly over YouTube, movies, streams, and games."
                     else ->
@@ -1056,7 +1133,7 @@ private fun FloatingOverlayControlCard(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Start Floating Overlay")
+                        Text("Turn On Floating CC")
                     }
                     if (!deviceSnapshot.hasOverlayPermission) {
                         OutlinedButton(onClick = onOpenOverlaySettings) {
@@ -1081,7 +1158,7 @@ private fun FloatingOverlayControlCard(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Stop Overlay")
+                        Text("Turn Off Floating CC")
                     }
                     OutlinedButton(onClick = onResetPositions) {
                         Text("Reset Position")
@@ -1109,7 +1186,7 @@ private fun FloatingOverlayControlCard(
                                 modifier = Modifier.size(16.dp)
                             )
                         },
-                        label = { Text(if (overlayState.isCaptionVisible) "Subtitles Shown" else "Subtitles Hidden") }
+                        label = { Text(if (overlayState.isCaptionVisible) "Captions: On" else "Captions: Off") }
                     )
                     FilterChip(
                         selected = overlayState.isRepositionMode,

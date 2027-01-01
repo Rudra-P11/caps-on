@@ -35,7 +35,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -50,8 +53,11 @@ import com.capson.app.media.MediaCaptionProject
 import com.capson.app.media.MediaCaptionRepository
 import com.capson.app.models.DeviceCompatibility
 import com.capson.app.models.OnboardingPreferences
+import com.capson.app.ui.components.CoachMarkOverlay
+import com.capson.app.ui.components.CoachTourController
+import com.capson.app.ui.components.TourTargetId
+import com.capson.app.ui.components.coachTarget
 import com.capson.app.ui.screens.AppearanceScreen
-import com.capson.app.ui.screens.FeatureGuideDialog
 import com.capson.app.ui.screens.FirstLaunchLanguageDialog
 import com.capson.app.ui.screens.HistoryScreen
 import com.capson.app.ui.screens.HomeScreen
@@ -120,10 +126,10 @@ private fun CapsOnApp(
     val onboardingPrefs = remember { OnboardingPreferences(context) }
 
     var deviceSnapshot by remember { mutableStateOf(DeviceCompatibility.inspect(context)) }
-    var showFeatureGuide by remember {
+    val tourController = remember { CoachTourController() }
+    var pendingInitialTour by remember {
         mutableStateOf(!onboardingPrefs.hasSeenFeatureGuide)
     }
-    var guideTriggeredManually by remember { mutableStateOf(false) }
     var showPermissionPopup by remember {
         mutableStateOf(
             !deviceSnapshot.areCorePermissionsGranted &&
@@ -217,16 +223,27 @@ private fun CapsOnApp(
         onConsumedRequestedRoute()
     }
 
-    if (showFeatureGuide) {
-        FeatureGuideDialog(
-            isFirstTimeWelcome = !guideTriggeredManually,
-            onDismiss = {
-                onboardingPrefs.hasSeenFeatureGuide = true
-                showFeatureGuide = false
-                guideTriggeredManually = false
+    LaunchedEffect(showPermissionPopup, showLanguageDialog, pendingInitialTour) {
+        if (pendingInitialTour && !showPermissionPopup && !showLanguageDialog && !tourController.isActive) {
+            pendingInitialTour = false
+            onboardingPrefs.hasSeenFeatureGuide = true
+            tourController.start(0)
+        }
+    }
+
+    val activeTourStep = tourController.currentStep
+    LaunchedEffect(activeTourStep?.route, activePlayerProject) {
+        val targetRoute = activeTourStep?.route ?: return@LaunchedEffect
+        if (activePlayerProject == null && currentRoute != targetRoute) {
+            navController.navigate(targetRoute) {
+                popUpTo(TopDestination.Home.route) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
             }
-        )
-    } else if (showPermissionPopup) {
+        }
+    }
+
+    if (showPermissionPopup) {
         PermissionSetupDialog(
             snapshot = deviceSnapshot,
             onGrantRecordAudio = {
@@ -315,84 +332,133 @@ private fun CapsOnApp(
     }
 
     val showBottomBar = currentRoute != ROUTE_SETTINGS
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        bottomBar = {
-            if (showBottomBar) {
-                NavigationBar {
-                    TopDestination.entries.forEach { dest ->
-                        NavigationBarItem(
-                            selected = currentRoute == dest.route,
-                            onClick = {
-                                navController.navigate(dest.route) {
+    var rootOriginInWindow by remember { mutableStateOf(Offset.Zero) }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { coords ->
+                rootOriginInWindow = coords.positionInWindow()
+            }
+    ) {
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            bottomBar = {
+                if (showBottomBar) {
+                    NavigationBar {
+                        TopDestination.entries.forEach { dest ->
+                            val navItemModifier = when (dest) {
+                                TopDestination.Style ->
+                                    Modifier.coachTarget(tourController, TourTargetId.NAV_STYLE_TAB)
+                                TopDestination.Media ->
+                                    Modifier.coachTarget(tourController, TourTargetId.NAV_MOVIES_TAB)
+                                else -> Modifier
+                            }
+                            NavigationBarItem(
+                                modifier = navItemModifier,
+                                selected = currentRoute == dest.route,
+                                onClick = {
+                                    navController.navigate(dest.route) {
+                                        popUpTo(TopDestination.Home.route) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
+                                icon = { Icon(imageVector = dest.icon, contentDescription = dest.label) },
+                                label = { Text(dest.label) }
+                            )
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Box(modifier = Modifier.padding(innerPadding)) {
+                NavHost(
+                    navController = navController,
+                    startDestination = TopDestination.Home.route
+                ) {
+                    composable(TopDestination.Home.route) {
+                        HomeScreen(
+                            onOpenStyle = {
+                                navController.navigate(TopDestination.Style.route) {
                                     popUpTo(TopDestination.Home.route) { saveState = true }
                                     launchSingleTop = true
                                     restoreState = true
                                 }
                             },
-                            icon = { Icon(imageVector = dest.icon, contentDescription = dest.label) },
-                            label = { Text(dest.label) }
+                            onOpenPermissionPopup = { showPermissionPopup = true },
+                            onOpenSettings = openSettings,
+                            onOpenGuide = {
+                                onboardingPrefs.hasSeenFeatureGuide = true
+                                tourController.start(0)
+                            },
+                            tourController = tourController
+                        )
+                    }
+                    composable(TopDestination.Media.route) {
+                        MediaCaptionsScreen(
+                            onOpenSettings = openSettings,
+                            onWatchProject = { project -> activePlayerProject = project },
+                            onOpenTour = {
+                                onboardingPrefs.hasSeenFeatureGuide = true
+                                tourController.startAtRoute(TopDestination.Media.route)
+                            },
+                            tourController = tourController
+                        )
+                    }
+                    composable(TopDestination.Models.route) {
+                        ModelsScreen(
+                            preferredPacks = preferredPacks,
+                            onEditPreferredPacks = { showLanguageDialog = true },
+                            onOpenGuide = {
+                                onboardingPrefs.hasSeenFeatureGuide = true
+                                tourController.start(0)
+                            },
+                            onOpenSettings = openSettings
+                        )
+                    }
+                    composable(TopDestination.Style.route) {
+                        AppearanceScreen(
+                            tourController = tourController,
+                            onReplayStyleTour = {
+                                onboardingPrefs.hasSeenFeatureGuide = true
+                                tourController.startAtRoute(TopDestination.Style.route)
+                            },
+                            onOpenSettings = openSettings
+                        )
+                    }
+                    composable(TopDestination.History.route) {
+                        HistoryScreen(
+                            onOpenGuide = {
+                                onboardingPrefs.hasSeenFeatureGuide = true
+                                tourController.start(0)
+                            },
+                            onOpenSettings = openSettings
+                        )
+                    }
+                    composable(ROUTE_SETTINGS) {
+                        SettingsScreen(
+                            onOpenLanguagePrompt = { showLanguageDialog = true },
+                            onOpenPermissionPopup = { showPermissionPopup = true },
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(TopDestination.Home.route) {
+                                        popUpTo(TopDestination.Home.route) { inclusive = true }
+                                        launchSingleTop = true
+                                    }
+                                }
+                            }
                         )
                     }
                 }
             }
         }
-    ) { innerPadding ->
-        Box(modifier = Modifier.padding(innerPadding)) {
-            NavHost(
-                navController = navController,
-                startDestination = TopDestination.Home.route
-            ) {
-                composable(TopDestination.Home.route) {
-                    HomeScreen(
-                        onOpenStyle = {
-                            navController.navigate(TopDestination.Style.route) {
-                                popUpTo(TopDestination.Home.route) { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
-                        },
-                        onOpenPermissionPopup = { showPermissionPopup = true },
-                        onOpenSettings = openSettings,
-                        onOpenGuide = {
-                            guideTriggeredManually = true
-                            showFeatureGuide = true
-                        }
-                    )
-                }
-                composable(TopDestination.Media.route) {
-                    MediaCaptionsScreen(
-                        onOpenSettings = openSettings,
-                        onWatchProject = { project -> activePlayerProject = project }
-                    )
-                }
-                composable(TopDestination.Models.route) {
-                    ModelsScreen(
-                        preferredPacks = preferredPacks,
-                        onEditPreferredPacks = { showLanguageDialog = true }
-                    )
-                }
-                composable(TopDestination.Style.route) {
-                    AppearanceScreen()
-                }
-                composable(TopDestination.History.route) {
-                    HistoryScreen()
-                }
-                composable(ROUTE_SETTINGS) {
-                    SettingsScreen(
-                        onOpenLanguagePrompt = { showLanguageDialog = true },
-                        onOpenPermissionPopup = { showPermissionPopup = true },
-                        onBack = {
-                            if (!navController.popBackStack()) {
-                                navController.navigate(TopDestination.Home.route) {
-                                    popUpTo(TopDestination.Home.route) { inclusive = true }
-                                    launchSingleTop = true
-                                }
-                            }
-                        }
-                    )
-                }
-            }
+
+        if (tourController.isActive) {
+            CoachMarkOverlay(
+                controller = tourController,
+                rootOriginInWindow = rootOriginInWindow,
+                onFinishTour = { onboardingPrefs.hasSeenFeatureGuide = true }
+            )
         }
     }
 }

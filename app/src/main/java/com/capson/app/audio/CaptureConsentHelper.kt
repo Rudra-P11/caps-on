@@ -7,7 +7,6 @@ import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import com.capson.app.diagnostics.DiagnosticLogRepository
-import com.capson.app.models.PrewarmedModelsCache
 
 object CaptureConsentHelper {
     /**
