@@ -724,3 +724,137 @@ pub extern "system" fn Java_com_capson_app_nativebridge_TinyAsrNative_nativeAsrS
         ));
     }
 }
+
+#[no_mangle]
+pub extern "system" fn Java_com_capson_app_nativebridge_TinyAsrNative_nativeFileTranscriptionCreate(
+    mut env: JNIEnv,
+    _class: JClass,
+    models_handle: jlong,
+    lang: JString,
+    beam: jint,
+) -> jstring {
+    let outcome = (|| -> Result<String, String> {
+        if models_handle == 0 {
+            return Err("ASR models handle is null".to_string());
+        }
+        let lang_str = get_rust_string(&mut env, &lang)?;
+        let models: &'static tinyasr::Models =
+            unsafe { &*(models_handle as *const tinyasr::Models) };
+        let effective_beam = if beam <= 0 {
+            tinyasr::DEFAULT_BEAM
+        } else {
+            (beam as usize).clamp(1, 8)
+        };
+        let transcription = tinyasr::Transcription::new(models, &lang_str, effective_beam)?;
+        let resolved_lang = transcription.lang().to_string();
+        let handle = Box::into_raw(Box::new(transcription)) as jlong;
+        Ok(format!(
+            "{{\"ok\":true,\"handle\":{},\"lang\":\"{}\"}}",
+            handle,
+            escape_json(&resolved_lang)
+        ))
+    })();
+
+    let json = match outcome {
+        Ok(s) => s,
+        Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&e)),
+    };
+    to_jstring(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_capson_app_nativebridge_TinyAsrNative_nativeFileTranscriptionPush(
+    mut env: JNIEnv,
+    _class: JClass,
+    file_handle: jlong,
+    pcm_16k: JFloatArray,
+) -> jstring {
+    let outcome = (|| -> Result<String, String> {
+        if file_handle == 0 {
+            return Err("File transcription handle is null".to_string());
+        }
+        let len = env
+            .get_array_length(&pcm_16k)
+            .map_err(|e| format!("Failed to read audio chunk length: {e}"))? as usize;
+        let trans = unsafe { &mut *(file_handle as *mut tinyasr::Transcription<'static>) };
+        let started = Instant::now();
+        if len > 0 {
+            let mut pcm = vec![0.0f32; len];
+            env.get_float_array_region(&pcm_16k, 0, &mut pcm)
+                .map_err(|e| format!("Failed to copy PCM samples: {e}"))?;
+            trans.push(&pcm);
+        }
+        let mut decoded: Vec<tinyasr::Word> = Vec::new();
+        while let Some(piece) = trans.next() {
+            decoded.extend(piece);
+        }
+        let elapsed_ms = started.elapsed().as_millis();
+        let mut out = String::from("{\"ok\":true,\"words\":");
+        push_words_json(&mut out, &decoded);
+        out.push_str(&format!(
+            ",\"positionSec\":{:.3},\"durationSec\":{:.3},\"elapsedMs\":{}}}",
+            trans.position(),
+            trans.duration(),
+            elapsed_ms
+        ));
+        Ok(out)
+    })();
+
+    let json = match outcome {
+        Ok(s) => s,
+        Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&e)),
+    };
+    to_jstring(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_capson_app_nativebridge_TinyAsrNative_nativeFileTranscriptionFinish(
+    mut env: JNIEnv,
+    _class: JClass,
+    file_handle: jlong,
+) -> jstring {
+    let outcome = (|| -> Result<String, String> {
+        if file_handle == 0 {
+            return Err("File transcription handle is null".to_string());
+        }
+        let trans = unsafe { &mut *(file_handle as *mut tinyasr::Transcription<'static>) };
+        let started = Instant::now();
+        trans.finish();
+        let mut decoded: Vec<tinyasr::Word> = Vec::new();
+        while let Some(piece) = trans.next() {
+            decoded.extend(piece);
+        }
+        let elapsed_ms = started.elapsed().as_millis();
+        let mut out = String::from("{\"ok\":true,\"words\":");
+        push_words_json(&mut out, &decoded);
+        out.push_str(&format!(
+            ",\"positionSec\":{:.3},\"durationSec\":{:.3},\"elapsedMs\":{}}}",
+            trans.position(),
+            trans.duration(),
+            elapsed_ms
+        ));
+        Ok(out)
+    })();
+
+    let json = match outcome {
+        Ok(s) => s,
+        Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&e)),
+    };
+    to_jstring(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_capson_app_nativebridge_TinyAsrNative_nativeFileTranscriptionDestroy(
+    _env: JNIEnv,
+    _class: JClass,
+    file_handle: jlong,
+) {
+    if file_handle == 0 {
+        return;
+    }
+    unsafe {
+        drop(Box::from_raw(
+            file_handle as *mut tinyasr::Transcription<'static>,
+        ));
+    }
+}

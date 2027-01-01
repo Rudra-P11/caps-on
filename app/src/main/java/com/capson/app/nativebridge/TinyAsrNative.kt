@@ -86,6 +86,22 @@ data class AsrPushResult(
     val errorMessage: String? = null
 )
 
+data class FileTranscriptionInitResult(
+    val ok: Boolean,
+    val handle: Long = 0L,
+    val resolvedLang: String = "",
+    val errorMessage: String? = null
+)
+
+data class FileTranscriptionChunkResult(
+    val ok: Boolean,
+    val words: List<AsrWord> = emptyList(),
+    val positionSec: Float = 0f,
+    val durationSec: Float = 0f,
+    val elapsedMs: Long = 0L,
+    val errorMessage: String? = null
+)
+
 object TinyAsrNative {
     const val VAD_CHUNK_SAMPLES = 512
 
@@ -144,6 +160,15 @@ object TinyAsrNative {
     private external fun nativeAsrSessionPush(sessionHandle: Long, pcm16k: FloatArray): String
     private external fun nativeAsrSessionFinish(sessionHandle: Long): String
     private external fun nativeAsrSessionDestroy(sessionHandle: Long)
+
+    private external fun nativeFileTranscriptionCreate(
+        modelsHandle: Long,
+        lang: String,
+        beam: Int
+    ): String
+    private external fun nativeFileTranscriptionPush(fileHandle: Long, pcm16k: FloatArray): String
+    private external fun nativeFileTranscriptionFinish(fileHandle: Long): String
+    private external fun nativeFileTranscriptionDestroy(fileHandle: Long)
 
     fun getEngineInfo(): Result<EngineInfo> {
         loadError?.let { return Result.failure(IllegalStateException("Native library unavailable: $it")) }
@@ -412,6 +437,78 @@ object TinyAsrNative {
         if (sessionHandle != 0L && isLibraryLoaded) {
             nativeAsrSessionDestroy(sessionHandle)
         }
+    }
+
+    fun createFileTranscription(
+        modelsHandle: Long,
+        lang: String,
+        beam: Int = 4
+    ): FileTranscriptionInitResult {
+        loadError?.let {
+            return FileTranscriptionInitResult(ok = false, errorMessage = "Native library unavailable: $it")
+        }
+        return runCatching {
+            val json = JSONObject(nativeFileTranscriptionCreate(modelsHandle, lang, beam))
+            if (json.optBoolean("ok", false)) {
+                FileTranscriptionInitResult(
+                    ok = true,
+                    handle = json.getLong("handle"),
+                    resolvedLang = json.optString("lang", lang)
+                )
+            } else {
+                FileTranscriptionInitResult(
+                    ok = false,
+                    errorMessage = json.optString("error", "Failed to create file transcription")
+                )
+            }
+        }.getOrElse { t ->
+            FileTranscriptionInitResult(ok = false, errorMessage = t.message ?: t.javaClass.simpleName)
+        }
+    }
+
+    fun pushFileTranscriptionAudio(fileHandle: Long, pcm16k: FloatArray): FileTranscriptionChunkResult {
+        if (fileHandle == 0L || !isLibraryLoaded) {
+            return FileTranscriptionChunkResult(ok = false, errorMessage = "File transcription handle unavailable")
+        }
+        return runCatching {
+            parseFileTranscriptionJson(nativeFileTranscriptionPush(fileHandle, pcm16k))
+        }.getOrElse { t ->
+            FileTranscriptionChunkResult(ok = false, errorMessage = t.message ?: t.javaClass.simpleName)
+        }
+    }
+
+    fun finishFileTranscription(fileHandle: Long): FileTranscriptionChunkResult {
+        if (fileHandle == 0L || !isLibraryLoaded) {
+            return FileTranscriptionChunkResult(ok = false, errorMessage = "File transcription handle unavailable")
+        }
+        return runCatching {
+            parseFileTranscriptionJson(nativeFileTranscriptionFinish(fileHandle))
+        }.getOrElse { t ->
+            FileTranscriptionChunkResult(ok = false, errorMessage = t.message ?: t.javaClass.simpleName)
+        }
+    }
+
+    fun destroyFileTranscription(fileHandle: Long) {
+        if (fileHandle != 0L && isLibraryLoaded) {
+            nativeFileTranscriptionDestroy(fileHandle)
+        }
+    }
+
+    private fun parseFileTranscriptionJson(rawJson: String): FileTranscriptionChunkResult {
+        val json = JSONObject(rawJson)
+        if (!json.optBoolean("ok", false)) {
+            return FileTranscriptionChunkResult(
+                ok = false,
+                errorMessage = json.optString("error", "File transcription error")
+            )
+        }
+        return FileTranscriptionChunkResult(
+            ok = true,
+            words = parseWords(json.optJSONArray("words")),
+            positionSec = json.optDouble("positionSec", 0.0).toFloat(),
+            durationSec = json.optDouble("durationSec", 0.0).toFloat(),
+            elapsedMs = json.optLong("elapsedMs", 0L)
+        )
     }
 
     private fun parseEventsJson(rawJson: String): AsrPushResult {
